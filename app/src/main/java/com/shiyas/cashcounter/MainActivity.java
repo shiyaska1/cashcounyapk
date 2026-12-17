@@ -670,8 +670,8 @@ public class MainActivity extends Activity {
         on.setChecked(sp.getBoolean("ai_on", true));
         box.addView(on);
         final CheckBox bw = new CheckBox(this);
-        bw.setText("Send black & white, sharpened, small photos (faster)");
-        bw.setChecked(sp.getBoolean("ai_bw", true));
+        bw.setText("Black & white + sharpen (faster, less detail - leave OFF for best accuracy)");
+        bw.setChecked(sp.getBoolean("ai_bw2", false));
         box.addView(bw);
         final Spinner prov = new Spinner(this);
         prov.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, new String[]{"Google Gemini", "Anthropic Claude"}));
@@ -700,7 +700,7 @@ public class MainActivity extends Activity {
                 .setPositiveButton("Save", (d, w) -> {
                     SharedPreferences.Editor ed = sp.edit();
                     ed.putBoolean("ai_on", on.isChecked());
-                    ed.putBoolean("ai_bw", bw.isChecked());
+                    ed.putBoolean("ai_bw2", bw.isChecked());
                     try { ed.putInt("ai_bundle", Math.max(0, Integer.parseInt(bundle.getText().toString().trim()))); } catch (Exception ignored) { }
                     ed.putString("ai_provider", prov.getSelectedItemPosition() == 1 ? "claude" : "gemini");
                     String k = key.getText().toString().trim();
@@ -769,14 +769,14 @@ public class MainActivity extends Activity {
         }
         if (uris.isEmpty()) return;
         busy = new AlertDialog.Builder(this).setMessage("Preparing photo...").setCancelable(false).show();
-        final boolean bw = sp.getBoolean("ai_bw", true);
+        final boolean bw = sp.getBoolean("ai_bw2", false);
         new Thread(() -> {
             String err = null;
             for (Uri u : uris) {
                 try {
                     Bitmap b = prep(loadPhoto(u), bw);
                     ByteArrayOutputStream bo = new ByteArrayOutputStream();
-                    b.compress(Bitmap.CompressFormat.JPEG, bw ? 70 : 75, bo);
+                    b.compress(Bitmap.CompressFormat.JPEG, bw ? 85 : 88, bo);
                     aiShots.add(Base64.encodeToString(bo.toByteArray(), Base64.NO_WRAP));
                 } catch (Exception e) { err = String.valueOf(e.getMessage()); }
             }
@@ -799,7 +799,7 @@ public class MainActivity extends Activity {
 
     // small, grey, sharpened picture = quicker upload and answer
     Bitmap prep(Bitmap b, boolean gray) {
-        float sc = 1600f / Math.max(b.getWidth(), b.getHeight());
+        float sc = 2400f / Math.max(b.getWidth(), b.getHeight());
         if (sc < 1f) b = Bitmap.createScaledBitmap(b, Math.round(b.getWidth() * sc), Math.round(b.getHeight() * sc), true);
         if (!gray) return b;
         int w = b.getWidth(), h = b.getHeight();
@@ -863,32 +863,69 @@ public class MainActivity extends Activity {
         final java.util.ArrayList<String> shots = new java.util.ArrayList<>(aiShots);
         new Thread(() -> {
             try {
-                String text;
-                if ("claude".equals(prov)) text = callClaude(key, mdl.isEmpty() ? "claude-sonnet-5-5" : mdl, shots);
-                else {
-                    // newest first; an old model name returns 404 for new API keys, so fall through to the next one
-                    String[] tryList = mdl.isEmpty() ? new String[]{"gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-flash-latest", "gemini-flash-lite-latest"} : new String[]{mdl};
-                    text = null; Exception last = null;
-                    for (String m : tryList) {
-                        try { text = callGemini(key, m, shots); break; }
-                        catch (Exception ex) { last = ex; if (ex.getMessage() == null || !ex.getMessage().startsWith("HTTP 404")) throw ex; }
-                    }
-                    if (text == null) throw last;
+                // three independent counts in parallel; the median is used and a big spread = doubt
+                final int N = 3;
+                final int[] counts3 = new int[N]; final boolean[] ok = new boolean[N]; final String[] reasons = new String[N];
+                final boolean[] dbt = new boolean[N]; final Exception[] errs = new Exception[N];
+                Thread[] ts = new Thread[N];
+                for (int r = 0; r < N; r++) {
+                    final int id = r;
+                    ts[r] = new Thread(() -> {
+                        try {
+                            JSONObject j = aiOnce(prov, key, mdl, shots);
+                            counts3[id] = Math.max(0, j.optInt("count", 0));
+                            String cf = j.optString("confidence", "low").toLowerCase(Locale.ROOT);
+                            dbt[id] = j.optBoolean("doubt", false) || "low".equals(cf);
+                            reasons[id] = j.optString("reason", "");
+                            ok[id] = true;
+                        } catch (Exception e) { errs[id] = e; }
+                    });
+                    ts[r].start();
                 }
-                int a = text.indexOf('{'), z = text.lastIndexOf('}');
-                if (a < 0 || z < a) throw new Exception("AI did not return counts: " + text);
-                JSONObject j = new JSONObject(text.substring(a, z + 1));
-                final int count = Math.max(0, j.optInt("count", 0));
-                final String conf = j.optString("confidence", "low").toLowerCase(Locale.ROOT);
-                final boolean doubt = j.optBoolean("doubt", false) || "low".equals(conf) || count == 0;
-                final String reason = j.optString("reason", "");
-                runOnUiThread(() -> { if (busy != null) busy.dismiss(); aiResult(count, conf, doubt, reason); });
+                for (Thread t : ts) t.join();
+                java.util.ArrayList<Integer> vals = new java.util.ArrayList<>();
+                int doubts = 0; String why = "", firstReason = ""; Exception anyErr = null;
+                for (int r = 0; r < N; r++) {
+                    if (ok[r]) { vals.add(counts3[r]); if (dbt[r]) { doubts++; if (why.isEmpty()) why = reasons[r]; } if (firstReason.isEmpty()) firstReason = reasons[r]; }
+                    else if (anyErr == null) anyErr = errs[r];
+                }
+                if (vals.isEmpty()) throw anyErr != null ? anyErr : new Exception("No answer from the AI");
+                java.util.Collections.sort(vals);
+                final int count = vals.get(vals.size() / 2);
+                int lo = vals.get(0), hi = vals.get(vals.size() - 1);
+                boolean spread = vals.size() < 2 || (hi - lo) > Math.max(1, Math.round(0.06f * Math.max(1, count)));
+                final boolean doubt = count == 0 || spread || doubts * 2 > vals.size();
+                final String runs = "runs: " + vals.toString();
+                final String reason = (spread ? "The " + vals.size() + " counts disagree (" + runs + "). " : "") + (doubt && !why.isEmpty() ? why : firstReason);
+                final String conf = doubt ? "low" : (hi == lo ? "high" : "medium");
+                final String fr = runs + "\n" + reason;
+                runOnUiThread(() -> { if (busy != null) busy.dismiss(); aiResult(count, conf, doubt, fr); });
             } catch (final Exception e) {
                 runOnUiThread(() -> { if (busy != null) busy.dismiss();
                     new AlertDialog.Builder(this).setTitle("AI count failed").setMessage(String.valueOf(e.getMessage()))
                             .setPositiveButton("OK", null).setNeutralButton("Retry", (d, w) -> aiAnalyze()).show(); });
             }
         }).start();
+    }
+
+    double aiTemp = 0.4;
+
+    JSONObject aiOnce(String prov, String key, String mdl, java.util.List<String> shots) throws Exception {
+        String text;
+        if ("claude".equals(prov)) text = callClaude(key, mdl.isEmpty() ? "claude-sonnet-5-5" : mdl, shots);
+        else {
+            // strongest first; an old/unavailable model name returns 404, so fall through to the next one
+            String[] tryList = mdl.isEmpty() ? new String[]{"gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-flash-latest", "gemini-flash-lite-latest"} : new String[]{mdl};
+            text = null; Exception last = null;
+            for (String m : tryList) {
+                try { text = callGemini(key, m, shots); break; }
+                catch (Exception ex) { last = ex; if (ex.getMessage() == null || !ex.getMessage().startsWith("HTTP 404")) throw ex; }
+            }
+            if (text == null) throw last;
+        }
+        int a = text.indexOf('{'), z = text.lastIndexOf('}');
+        if (a < 0 || z < a) throw new Exception("AI did not return counts: " + text);
+        return new JSONObject(text.substring(a, z + 1));
     }
 
     String post(String url, String[][] headers, String body) throws Exception {
@@ -913,7 +950,7 @@ public class MainActivity extends Activity {
         for (String b64 : shots) parts.put(new JSONObject().put("inline_data", new JSONObject().put("mime_type", "image/jpeg").put("data", b64)));
         JSONObject body = new JSONObject()
                 .put("contents", new JSONArray().put(new JSONObject().put("parts", parts)))
-                .put("generationConfig", new JSONObject().put("responseMimeType", "application/json").put("temperature", 0));
+                .put("generationConfig", new JSONObject().put("responseMimeType", "application/json").put("temperature", aiTemp));
         String r = post("https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent",
                 new String[][]{{"x-goog-api-key", key}}, body.toString());
         return new JSONObject(r).getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("text");
@@ -924,7 +961,7 @@ public class MainActivity extends Activity {
         for (String b64 : shots) content.put(new JSONObject().put("type", "image").put("source",
                 new JSONObject().put("type", "base64").put("media_type", "image/jpeg").put("data", b64)));
         content.put(new JSONObject().put("type", "text").put("text", aiPrompt()));
-        JSONObject body = new JSONObject().put("model", model).put("max_tokens", 400)
+        JSONObject body = new JSONObject().put("model", model).put("max_tokens", 400).put("temperature", aiTemp)
                 .put("messages", new JSONArray().put(new JSONObject().put("role", "user").put("content", content)));
         String r = post("https://api.anthropic.com/v1/messages",
                 new String[][]{{"x-api-key", key}, {"anthropic-version", "2023-06-01"}}, body.toString());
