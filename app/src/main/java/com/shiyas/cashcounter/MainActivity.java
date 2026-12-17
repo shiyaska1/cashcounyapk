@@ -288,7 +288,7 @@ public class MainActivity extends Activity {
     // ---------- Camera counting: every time darkness comes in front of the camera, count 1 ----------
     Camera camera; Dialog camDlg; TextView camInfo; int camSel = 4;
     boolean camDark = false; float camBase = -1, camSens = 0.55f; int camFrames = 0;
-    Button[] camBtns;
+    Button[] camBtns; boolean torch = true; Button torchBtn;
 
     void openCamera() {
         if (Build.VERSION.SDK_INT >= 23 && checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
@@ -364,12 +364,14 @@ public class MainActivity extends Activity {
         ar.setPadding(dp(8), dp(4), dp(8), dp(10));
         Button minus = btn("-1", Color.parseColor("#64748b"), 18);
         Button done = btn("Done", Color.parseColor("#dc2626"), 18);
+        torchBtn = btn("Flash ON", Color.parseColor("#f59e0b"), 16);
         LinearLayout.LayoutParams l1 = new LinearLayout.LayoutParams(0, dp(52), 1f); l1.setMargins(dp(4), 0, dp(4), 0);
         LinearLayout.LayoutParams l2 = new LinearLayout.LayoutParams(0, dp(52), 2f); l2.setMargins(dp(4), 0, dp(4), 0);
-        ar.addView(minus, l1); ar.addView(done, l2);
+        ar.addView(torchBtn, l1); ar.addView(minus, l1); ar.addView(done, l2);
         box.addView(ar, new LinearLayout.LayoutParams(-1, -2));
         minus.setOnClickListener(v -> { if (counts[camSel] > 0) { counts[camSel]--; refresh(); updateCamInfo(); } });
         done.setOnClickListener(v -> camDlg.dismiss());
+        torchBtn.setOnClickListener(v -> { torch = !torch; applyTorch(); });
 
         camDlg.setContentView(box);
         camDlg.setOnDismissListener(d -> stopCamera());
@@ -393,6 +395,7 @@ public class MainActivity extends Activity {
             if (best != null) pr.setPreviewSize(best.width, best.height);
             try { pr.setPreviewFpsRange(30000, 30000); } catch (Exception ignored) { }
             camera.setParameters(pr);
+            applyTorch();
             camera.setDisplayOrientation(90);
             final int w = pr.getPreviewSize().width, h = pr.getPreviewSize().height;
             camera.setPreviewTexture(st);
@@ -402,6 +405,21 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "Camera could not start: " + e.getMessage(), Toast.LENGTH_LONG).show();
             stopCamera();
         }
+    }
+
+    void applyTorch() {
+        if (torchBtn != null) {
+            torchBtn.setText(torch ? "Flash ON" : "Flash OFF");
+            torchBtn.setBackground(bg(Color.parseColor(torch ? "#f59e0b" : "#64748b"), 10));
+        }
+        if (camera == null) return;
+        try {
+            Camera.Parameters pr = camera.getParameters();
+            if (pr.getSupportedFlashModes() == null) { Toast.makeText(this, "No flash on this camera", Toast.LENGTH_SHORT).show(); return; }
+            pr.setFlashMode(torch ? Camera.Parameters.FLASH_MODE_TORCH : Camera.Parameters.FLASH_MODE_OFF);
+            camera.setParameters(pr);
+            camBase = -1; camFrames = 0;   // light level changed: measure the baseline again
+        } catch (Exception ignored) { }
     }
 
     void stopCamera() {
