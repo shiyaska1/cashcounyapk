@@ -110,7 +110,20 @@ public class MainActivity extends Activity {
             lp.setMargins(dp(4), 0, dp(4), 0);
             bar.addView(b, lp);
         }
+        LinearLayout bar2 = new LinearLayout(this);
+        bar2.setPadding(dp(8), 0, dp(8), dp(8));
+        bar2.setBackgroundColor(Color.WHITE);
+        Button closeDay = btn("Close Day", Color.parseColor("#b45309"), 16);
+        Button days = btn("Closed Days", Color.parseColor("#0f766e"), 16);
+        for (Button b : new Button[]{closeDay, days}) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(48), 1f);
+            lp.setMargins(dp(4), 0, dp(4), 0);
+            bar2.addView(b, lp);
+        }
         root.addView(bar, new LinearLayout.LayoutParams(-1, -2));
+        root.addView(bar2, new LinearLayout.LayoutParams(-1, -2));
+        closeDay.setOnClickListener(v -> closeDayDialog());
+        days.setOnClickListener(v -> showDays());
         cam.setOnClickListener(v -> openCamera());
         save.setOnClickListener(v -> saveDialog());
         hist.setOnClickListener(v -> showHistory());
@@ -444,5 +457,96 @@ public class MainActivity extends Activity {
         } else if (luma > camBase * Math.min(0.95f, camSens + 0.2f)) {
             camDark = false; updateCamInfo();
         }
+    }
+
+    // ---------- Day closing: store the day in memory, then start a fresh section ----------
+    void closeDayDialog() {
+        final EditText e = new EditText(this);
+        e.setHint("Note (optional)");
+        new AlertDialog.Builder(this).setTitle("Close day  -  total " + money.format(total()))
+                .setMessage("The day is saved in the phone memory and the counter is reset for the next section.")
+                .setView(e)
+                .setPositiveButton("Close day", (d, w) -> {
+                    try {
+                        JSONArray arr = new JSONArray(sp.getString("days", "[]"));
+                        JSONObject o = new JSONObject();
+                        o.put("date", new SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(new Date()));
+                        o.put("closedAt", new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date()));
+                        o.put("note", e.getText().toString().trim());
+                        o.put("total", total());
+                        StringBuilder bd = new StringBuilder();
+                        for (int i = 0; i < DENOMS.length; i++) if (counts[i] > 0) bd.append(DENOMS[i]).append(" x ").append(counts[i]).append("\n");
+                        o.put("detail", bd.toString().trim());
+                        // the counts saved during this section move into the closed day
+                        JSONArray hist = new JSONArray(sp.getString("history", "[]"));
+                        long saved = 0;
+                        for (int i = 0; i < hist.length(); i++) saved += hist.getJSONObject(i).optLong("total");
+                        o.put("savedEntries", hist.length());
+                        o.put("savedTotal", saved);
+                        o.put("history", hist);
+                        JSONArray n = new JSONArray(); n.put(o);
+                        for (int i = 0; i < arr.length(); i++) n.put(arr.get(i));
+                        sp.edit().putString("days", n.toString()).putString("history", "[]").apply();
+                        for (int i = 0; i < counts.length; i++) counts[i] = 0;
+                        refresh();
+                        Toast.makeText(this, "Day closed and saved. New section started.", Toast.LENGTH_LONG).show();
+                    } catch (Exception ex) { Toast.makeText(this, "Could not close the day", Toast.LENGTH_SHORT).show(); }
+                }).setNegativeButton("Cancel", null).show();
+    }
+
+    void showDays() {
+        try {
+            final JSONArray arr = new JSONArray(sp.getString("days", "[]"));
+            if (arr.length() == 0) { Toast.makeText(this, "No closed days yet", Toast.LENGTH_SHORT).show(); return; }
+            ScrollView sv = new ScrollView(this);
+            LinearLayout box = new LinearLayout(this);
+            box.setOrientation(LinearLayout.VERTICAL);
+            box.setPadding(dp(14), dp(8), dp(14), dp(8));
+            sv.addView(box);
+            final AlertDialog dlg = new AlertDialog.Builder(this).setTitle("Closed days").setView(sv)
+                    .setPositiveButton("Close", null).create();
+            for (int i = 0; i < arr.length(); i++) {
+                final int idx = i;
+                final JSONObject o = arr.getJSONObject(i);
+                TextView t = new TextView(this);
+                String note = o.optString("note");
+                t.setText(o.optString("date") + "  (closed " + o.optString("closedAt") + ")" + (note.isEmpty() ? "" : "  -  " + note)
+                        + "\nOn screen: " + money.format(o.optLong("total"))
+                        + "\nSaved entries: " + o.optInt("savedEntries") + "  =  " + money.format(o.optLong("savedTotal"))
+                        + "\n(tap for details, long-press to delete)");
+                t.setTextSize(14); t.setPadding(dp(10), dp(10), dp(10), dp(10));
+                t.setBackground(bg(Color.parseColor("#ecfeff"), 10));
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+                lp.setMargins(0, dp(4), 0, dp(4));
+                box.addView(t, lp);
+                t.setOnClickListener(v -> {
+                    StringBuilder sb = new StringBuilder(o.optString("detail"));
+                    JSONArray h = o.optJSONArray("history");
+                    if (h != null && h.length() > 0) {
+                        sb.append("\n\nSaved entries:");
+                        for (int k = h.length() - 1; k >= 0; k--) {
+                            JSONObject q = h.optJSONObject(k);
+                            if (q != null) sb.append("\n").append(q.optString("time")).append("  ").append(money.format(q.optLong("total")))
+                                    .append(q.optString("note").isEmpty() ? "" : "  " + q.optString("note"));
+                        }
+                    }
+                    new AlertDialog.Builder(this).setTitle(o.optString("date")).setMessage(sb.toString())
+                            .setPositiveButton("OK", null).show();
+                });
+                t.setOnLongClickListener(v -> {
+                    new AlertDialog.Builder(this).setMessage("Delete this closed day?")
+                            .setPositiveButton("Delete", (d2, w2) -> {
+                                try {
+                                    JSONArray n = new JSONArray();
+                                    for (int k = 0; k < arr.length(); k++) if (k != idx) n.put(arr.get(k));
+                                    sp.edit().putString("days", n.toString()).apply();
+                                } catch (Exception ignored) { }
+                                dlg.dismiss(); showDays();
+                            }).setNegativeButton("Cancel", null).show();
+                    return true;
+                });
+            }
+            dlg.show();
+        } catch (Exception ex) { Toast.makeText(this, "Days error", Toast.LENGTH_SHORT).show(); }
     }
 }
