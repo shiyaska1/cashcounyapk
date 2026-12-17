@@ -1,6 +1,9 @@
 package com.shiyas.cashcounter;
 
 import android.Manifest;
+import android.os.Handler;
+import android.widget.ProgressBar;
+import android.view.WindowManager;
 import android.content.ClipData;
 import android.content.Intent;
 import android.graphics.Bitmap;
@@ -366,7 +369,7 @@ public class MainActivity extends Activity {
     // ---------- Camera counting: every time darkness comes in front of the camera, count 1 ----------
     Camera camera; Dialog camDlg; TextView camInfo; int camSel = 4;
     boolean camDark = false; float camBase = -1, camSens = 0.55f; int camFrames = 0;
-    Button[] camBtns; boolean torch = true; Button torchBtn;
+    Button[] camBtns; boolean torch = true, camFront = false; Button torchBtn;
 
     void openCamera() {
         if (Build.VERSION.SDK_INT >= 23 && checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
@@ -465,7 +468,14 @@ public class MainActivity extends Activity {
 
     void startCamera(SurfaceTexture st) {
         try {
-            camera = Camera.open();
+            camFront = false;
+            int use = -1;
+            Camera.CameraInfo ci = new Camera.CameraInfo();
+            for (int k = 0; k < Camera.getNumberOfCameras(); k++) {
+                Camera.getCameraInfo(k, ci);
+                if (ci.facing == Camera.CameraInfo.CAMERA_FACING_FRONT) { use = k; break; }
+            }
+            if (use >= 0) { camera = Camera.open(use); camFront = true; } else camera = Camera.open();
             Camera.Parameters pr = camera.getParameters();
             Camera.Size best = null;
             for (Camera.Size z : pr.getSupportedPreviewSizes())
@@ -474,7 +484,7 @@ public class MainActivity extends Activity {
             try { pr.setPreviewFpsRange(30000, 30000); } catch (Exception ignored) { }
             camera.setParameters(pr);
             applyTorch();
-            camera.setDisplayOrientation(90);
+            camera.setDisplayOrientation(camFront ? (360 - ci.orientation) % 360 : 90);
             final int w = pr.getPreviewSize().width, h = pr.getPreviewSize().height;
             camera.setPreviewTexture(st);
             camera.setPreviewCallback((data, c) -> onFrame(data, w * h));
@@ -486,6 +496,19 @@ public class MainActivity extends Activity {
     }
 
     void applyTorch() {
+        if (camFront) {   // the front camera has no flash: use full screen brightness as the light
+            if (torchBtn != null) {
+                torchBtn.setText(torch ? "Screen light ON" : "Screen light OFF");
+                torchBtn.setBackground(bg(Color.parseColor(torch ? "#f59e0b" : "#64748b"), 10));
+            }
+            if (camDlg != null && camDlg.getWindow() != null) {
+                WindowManager.LayoutParams lp = camDlg.getWindow().getAttributes();
+                lp.screenBrightness = torch ? 1f : WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
+                camDlg.getWindow().setAttributes(lp);
+            }
+            camBase = -1; camFrames = 0;
+            return;
+        }
         if (torchBtn != null) {
             torchBtn.setText(torch ? "Flash ON" : "Flash OFF");
             torchBtn.setBackground(bg(Color.parseColor(torch ? "#f59e0b" : "#64748b"), 10));
@@ -807,7 +830,28 @@ public class MainActivity extends Activity {
     }
 
     void aiAnalyze() {
-        busy = new AlertDialog.Builder(this).setMessage("AI is counting the notes (" + aiShots.size() + " photo(s))...").setCancelable(false).show();
+        LinearLayout pb = new LinearLayout(this);
+        pb.setOrientation(LinearLayout.VERTICAL);
+        pb.setPadding(dp(22), dp(18), dp(22), dp(10));
+        TextView pm = new TextView(this);
+        pm.setText("AI is counting the notes (" + aiShots.size() + " photo(s))..."); pm.setTextSize(16);
+        pb.addView(pm);
+        ProgressBar bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        bar.setIndeterminate(true);
+        LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(-1, dp(24)); bl.setMargins(0, dp(14), 0, dp(6));
+        pb.addView(bar, bl);
+        final TextView pt = new TextView(this);
+        pt.setText("Waiting 0 s"); pt.setTextSize(13);
+        pb.addView(pt);
+        busy = new AlertDialog.Builder(this).setView(pb).setCancelable(false).show();
+        final long t0 = System.currentTimeMillis();
+        final Handler hd = new Handler(getMainLooper());
+        final AlertDialog bd = busy;
+        hd.post(new Runnable() { public void run() {
+            if (!bd.isShowing()) return;
+            pt.setText("Waiting " + (System.currentTimeMillis() - t0) / 1000 + " s");
+            hd.postDelayed(this, 500);
+        }});
         final String prov = sp.getString("ai_provider", "gemini"), key = sp.getString("ai_key", ""), mdl = sp.getString("ai_model", "");
         final java.util.ArrayList<String> shots = new java.util.ArrayList<>(aiShots);
         new Thread(() -> {
