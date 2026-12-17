@@ -618,9 +618,23 @@ public class MainActivity extends Activity {
     // ---------- AI photo counting (Gemini or Claude) ----------
     boolean pendingAi = false;
     AlertDialog busy;
-    static final String AI_PROMPT = "These photos show the SAME pile of currency (several photos = different sides/angles of one pile; count the pile ONCE, never add the photos together, and use all views to confirm the count). The pile consists of currency banknotes (and possibly coins). Count how many of each denomination there are. Images may be black and white: use the printed numbers. "
-            + "Valid denominations: 1000, 500, 200, 100, 50, 20, 10, 5, 1. Count every note, also overlapping or stacked notes when their edges or corners are visible. "
-            + "Reply with ONLY a JSON object that maps denomination to count, for example {\"500\":3,\"100\":2}. Leave out denominations that are not present.";
+    String aiRemark = "";
+    String aiPrompt() {
+        int bundle = Math.max(1, sp.getInt("ai_bundle", 100));
+        return "These photos show the SAME pile of currency (several photos = different sides/angles of one pile). "
+            + "The notes are often in BUNDLES or STACKS, so you must work out how many individual notes each bundle contains. Method: "
+            + "(1) find the denomination of every bundle/stack from the printed number or the colour; "
+            + "(2) count the notes in a stack from the thin edge lines/layers visible on its side and from its thickness "
+            + "(one note is about 0.1 mm thick); a bank bundle held by an intact paper band normally contains " + bundle + " notes - "
+            + "use " + bundle + " for such a bundle when its thickness fits; "
+            + "(3) add the loose notes. Count the pile ONCE: never add the photos together, use all views to confirm the numbers. "
+            + "Images may be black and white: use the printed numbers. "
+            + "Valid denominations: 1000, 500, 200, 100, 50, 20, 10, 5, 1. "
+            + "Reply with ONLY a JSON object: the keys are the denominations and the values are the TOTAL number of notes of that denomination, "
+            + "plus \"confidence\" (high, medium or low) and \"remarks\" (one short sentence on how the bundles were counted). "
+            + "Example: {\"500\":250,\"100\":37,\"confidence\":\"medium\",\"remarks\":\"2 banded bundles of 500 and 50 loose 100s\"}. "
+            + "Leave out denominations that are not present.";
+    }
 
     void aiSettings() {
         LinearLayout box = new LinearLayout(this);
@@ -642,6 +656,11 @@ public class MainActivity extends Activity {
         key.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         key.setHint(sp.getString("ai_key", "").isEmpty() ? "Paste API key" : "Key saved (hidden) - leave empty to keep it");
         box.addView(key);
+        final EditText bundle = new EditText(this);
+        bundle.setInputType(InputType.TYPE_CLASS_NUMBER);
+        bundle.setHint("Notes in one banded bundle (default 100)");
+        bundle.setText(String.valueOf(sp.getInt("ai_bundle", 100)));
+        box.addView(bundle);
         final EditText model = new EditText(this);
         model.setHint("Model (empty = default)");
         model.setText(sp.getString("ai_model", ""));
@@ -655,6 +674,7 @@ public class MainActivity extends Activity {
                     SharedPreferences.Editor ed = sp.edit();
                     ed.putBoolean("ai_on", on.isChecked());
                     ed.putBoolean("ai_bw", bw.isChecked());
+                    try { ed.putInt("ai_bundle", Math.max(1, Integer.parseInt(bundle.getText().toString().trim()))); } catch (Exception ignored) { }
                     ed.putString("ai_provider", prov.getSelectedItemPosition() == 1 ? "claude" : "gemini");
                     String k = key.getText().toString().trim();
                     if (!k.isEmpty()) ed.putString("ai_key", k);
@@ -735,7 +755,7 @@ public class MainActivity extends Activity {
 
     void aiShotsDialog() {
         new AlertDialog.Builder(this).setTitle(aiShots.size() + " photo(s) ready")
-                .setMessage("Tip: add a photo of another side (top, bottom, edge) of the same pile - the AI confirms the count from all views.")
+                .setMessage("Tip for bundles: take one photo from the top and one of the SIDE EDGE of the stack (edge lines show how many notes). The AI confirms the count from all views.")
                 .setPositiveButton("Count now", (d, w) -> aiAnalyze())
                 .setNeutralButton("Add another side", (d, w) -> aiPickSource())
                 .setNegativeButton("Clear", (d, w) -> aiShots.clear()).show();
@@ -793,6 +813,7 @@ public class MainActivity extends Activity {
                 JSONObject j = new JSONObject(text.substring(a, z + 1));
                 final int[] found = new int[DENOMS.length];
                 for (int i = 0; i < DENOMS.length; i++) found[i] = Math.max(0, j.optInt(String.valueOf(DENOMS[i]), 0));
+                aiRemark = ("Confidence: " + j.optString("confidence", "?") + (j.optString("remarks").isEmpty() ? "" : "\n" + j.optString("remarks")));
                 runOnUiThread(() -> { if (busy != null) busy.dismiss(); aiShots.clear(); aiResult(found); });
             } catch (final Exception e) {
                 runOnUiThread(() -> { if (busy != null) busy.dismiss();
@@ -820,7 +841,7 @@ public class MainActivity extends Activity {
     }
 
     String callGemini(String key, String model, java.util.List<String> shots) throws Exception {
-        JSONArray parts = new JSONArray().put(new JSONObject().put("text", AI_PROMPT));
+        JSONArray parts = new JSONArray().put(new JSONObject().put("text", aiPrompt()));
         for (String b64 : shots) parts.put(new JSONObject().put("inline_data", new JSONObject().put("mime_type", "image/jpeg").put("data", b64)));
         JSONObject body = new JSONObject()
                 .put("contents", new JSONArray().put(new JSONObject().put("parts", parts)))
@@ -834,7 +855,7 @@ public class MainActivity extends Activity {
         JSONArray content = new JSONArray();
         for (String b64 : shots) content.put(new JSONObject().put("type", "image").put("source",
                 new JSONObject().put("type", "base64").put("media_type", "image/jpeg").put("data", b64)));
-        content.put(new JSONObject().put("type", "text").put("text", AI_PROMPT));
+        content.put(new JSONObject().put("type", "text").put("text", aiPrompt()));
         JSONObject body = new JSONObject().put("model", model).put("max_tokens", 400)
                 .put("messages", new JSONArray().put(new JSONObject().put("role", "user").put("content", content)));
         String r = post("https://api.anthropic.com/v1/messages",
@@ -848,7 +869,7 @@ public class MainActivity extends Activity {
         if (n == 0) { new AlertDialog.Builder(this).setMessage("The AI found no notes in this photo. Try a clearer, closer photo.").setPositiveButton("OK", null).show(); return; }
         beep(true);
         new AlertDialog.Builder(this).setTitle("AI found " + n + " notes = " + money.format(t))
-                .setMessage(sb.toString().trim() + "\n\nCheck against the photo - AI can miscount stacked notes. You can correct with + / -.")
+                .setMessage(sb.toString().trim() + "\n\n" + aiRemark + "\n\nCheck against the photo - AI can miscount stacked notes. You can correct with + / -.")
                 .setPositiveButton("Add to counter", (d, w) -> { for (int i = 0; i < counts.length; i++) counts[i] += found[i]; refresh(); })
                 .setNeutralButton("Replace counter", (d, w) -> { for (int i = 0; i < counts.length; i++) counts[i] = found[i]; refresh(); })
                 .setNegativeButton("Discard", null).show();
