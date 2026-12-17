@@ -620,19 +620,21 @@ public class MainActivity extends Activity {
     AlertDialog busy;
     String aiRemark = "";
     String aiPrompt() {
-        int bundle = Math.max(1, sp.getInt("ai_bundle", 100));
+        int hint = sp.getInt("ai_bundle", 0);
         return "These photos show the SAME pile of currency (several photos = different sides/angles of one pile). "
-            + "The notes are often in BUNDLES or STACKS, so you must work out how many individual notes each bundle contains. Method: "
-            + "(1) find the denomination of every bundle/stack from the printed number or the colour; "
-            + "(2) count the notes in a stack from the thin edge lines/layers visible on its side and from its thickness "
-            + "(one note is about 0.1 mm thick); a bank bundle held by an intact paper band normally contains " + bundle + " notes - "
-            + "use " + bundle + " for such a bundle when its thickness fits; "
-            + "(3) add the loose notes. Count the pile ONCE: never add the photos together, use all views to confirm the numbers. "
-            + "Images may be black and white: use the printed numbers. "
+            + "The notes are often in BUNDLES or STACKS. The number of notes in a bundle is NOT fixed - every bundle can hold any number, so never assume a standard size such as 100. "
+            + "Work out the real number of individual notes in each bundle yourself. Method, in this order: "
+            + "(1) find the denomination of each bundle/stack from the printed number or the colour; "
+            + "(2) on the side view of a stack, detect the thin sharp edge lines (each line is one note) and COUNT them - count carefully, in groups of ten, and count again to confirm; "
+            + "(3) where single lines cannot be separated, estimate from the stack thickness relative to a note width/length and a note thickness of about 0.1 mm, "
+            + "or compare with another bundle whose lines you could count, or any other method that gives the most reliable number; "
+            + "(4) use every photo to cross-check (e.g. top view for the number of stacks, side view for the notes per stack), then add loose notes. "
+            + "Count the pile ONCE: never add the photos together. Images may be black and white: use the printed numbers. "
+            + (hint > 0 ? "A banded bank bundle often holds about " + hint + " notes, but verify by counting the edges. " : "")
             + "Valid denominations: 1000, 500, 200, 100, 50, 20, 10, 5, 1. "
             + "Reply with ONLY a JSON object: the keys are the denominations and the values are the TOTAL number of notes of that denomination, "
-            + "plus \"confidence\" (high, medium or low) and \"remarks\" (one short sentence on how the bundles were counted). "
-            + "Example: {\"500\":250,\"100\":37,\"confidence\":\"medium\",\"remarks\":\"2 banded bundles of 500 and 50 loose 100s\"}. "
+            + "plus \"confidence\" (high, medium or low) and \"remarks\" (one or two short sentences: which method you used per bundle and the likely range if unsure). "
+            + "Example: {\"500\":137,\"100\":40,\"confidence\":\"medium\",\"remarks\":\"500 stack: counted 137 edge lines; 100 stack: about 40 from thickness (+-5)\"}. "
             + "Leave out denominations that are not present.";
     }
 
@@ -658,8 +660,8 @@ public class MainActivity extends Activity {
         box.addView(key);
         final EditText bundle = new EditText(this);
         bundle.setInputType(InputType.TYPE_CLASS_NUMBER);
-        bundle.setHint("Notes in one banded bundle (default 100)");
-        bundle.setText(String.valueOf(sp.getInt("ai_bundle", 100)));
+        bundle.setHint("Optional hint: usual notes per bundle (0 = AI counts by itself)");
+        bundle.setText(String.valueOf(sp.getInt("ai_bundle", 0)));
         box.addView(bundle);
         final EditText model = new EditText(this);
         model.setHint("Model (empty = default)");
@@ -674,7 +676,7 @@ public class MainActivity extends Activity {
                     SharedPreferences.Editor ed = sp.edit();
                     ed.putBoolean("ai_on", on.isChecked());
                     ed.putBoolean("ai_bw", bw.isChecked());
-                    try { ed.putInt("ai_bundle", Math.max(1, Integer.parseInt(bundle.getText().toString().trim()))); } catch (Exception ignored) { }
+                    try { ed.putInt("ai_bundle", Math.max(0, Integer.parseInt(bundle.getText().toString().trim()))); } catch (Exception ignored) { }
                     ed.putString("ai_provider", prov.getSelectedItemPosition() == 1 ? "claude" : "gemini");
                     String k = key.getText().toString().trim();
                     if (!k.isEmpty()) ed.putString("ai_key", k);
@@ -763,7 +765,7 @@ public class MainActivity extends Activity {
 
     // small, grey, sharpened picture = quicker upload and answer
     Bitmap prep(Bitmap b, boolean gray) {
-        float sc = 1024f / Math.max(b.getWidth(), b.getHeight());
+        float sc = 1600f / Math.max(b.getWidth(), b.getHeight());
         if (sc < 1f) b = Bitmap.createScaledBitmap(b, Math.round(b.getWidth() * sc), Math.round(b.getHeight() * sc), true);
         if (!gray) return b;
         int w = b.getWidth(), h = b.getHeight();
