@@ -644,7 +644,7 @@ public class MainActivity extends Activity {
         box.setPadding(dp(18), dp(8), dp(18), dp(4));
         final CheckBox on = new CheckBox(this);
         on.setText("AI counting enabled (off = manual only)");
-        on.setChecked(sp.getBoolean("ai_on", false));
+        on.setChecked(sp.getBoolean("ai_on", true));
         box.addView(on);
         final CheckBox bw = new CheckBox(this);
         bw.setText("Send black & white, sharpened, small photos (faster)");
@@ -671,7 +671,9 @@ public class MainActivity extends Activity {
         note.setText("The key is stored only on this phone. Photos are sent to the chosen AI service. Always check the detected counts before adding.");
         note.setTextSize(12);
         box.addView(note);
-        new AlertDialog.Builder(this).setTitle("AI settings").setView(box)
+        ScrollView ssv = new ScrollView(this);
+        ssv.addView(box);
+        new AlertDialog.Builder(this).setTitle("AI settings").setView(ssv)
                 .setPositiveButton("Save", (d, w) -> {
                     SharedPreferences.Editor ed = sp.edit();
                     ed.putBoolean("ai_on", on.isChecked());
@@ -689,8 +691,10 @@ public class MainActivity extends Activity {
     final java.util.ArrayList<String> aiShots = new java.util.ArrayList<>();
 
     void aiStart() {
-        if (!sp.getBoolean("ai_on", false)) { Toast.makeText(this, "AI is OFF - turn it on in AI Settings", Toast.LENGTH_LONG).show(); return; }
-        if (sp.getString("ai_key", "").isEmpty()) { Toast.makeText(this, "Enter your API key in AI Settings first", Toast.LENGTH_LONG).show(); return; }
+        if (!sp.getBoolean("ai_on", true) || sp.getString("ai_key", "").isEmpty()) {
+            Toast.makeText(this, "First enable AI and paste your API key here, press Save, then tap AI Photo Count again", Toast.LENGTH_LONG).show();
+            aiSettings(); return;
+        }
         aiShots.clear();
         aiPickSource();
     }
