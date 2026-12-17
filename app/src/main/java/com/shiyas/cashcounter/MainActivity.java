@@ -100,11 +100,11 @@ public class MainActivity extends Activity {
         head.setOrientation(LinearLayout.VERTICAL);
         head.setGravity(Gravity.CENTER);
         head.setBackgroundColor(Color.parseColor("#14532d"));
-        head.setPadding(dp(12), dp(28), dp(12), dp(12));
+        head.setPadding(dp(12), dp(14), dp(12), dp(8));
         TextView lbl = new TextView(this);
         lbl.setText("TOTAL"); lbl.setTextColor(Color.parseColor("#bbf7d0")); lbl.setTextSize(13);
         totalView = new TextView(this);
-        totalView.setTextColor(Color.WHITE); totalView.setTextSize(40); totalView.setTypeface(Typeface.DEFAULT_BOLD);
+        totalView.setTextColor(Color.WHITE); totalView.setTextSize(34); totalView.setTypeface(Typeface.DEFAULT_BOLD);
         piecesView = new TextView(this);
         piecesView.setTextColor(Color.parseColor("#bbf7d0")); piecesView.setTextSize(13);
         head.addView(lbl); head.addView(totalView); head.addView(piecesView);
@@ -128,7 +128,7 @@ public class MainActivity extends Activity {
         Button reset = btn("Reset", Color.parseColor("#dc2626"), 16);
         Button cam = btn("Camera", Color.parseColor("#7c3aed"), 16);
         for (Button b : new Button[]{cam, save, hist, reset}) {
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(52), 1f);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(46), 1f);
             lp.setMargins(dp(4), 0, dp(4), 0);
             bar.addView(b, lp);
         }
@@ -138,7 +138,7 @@ public class MainActivity extends Activity {
         Button closeDay = btn("Close Day", Color.parseColor("#b45309"), 16);
         Button days = btn("Closed Days", Color.parseColor("#0f766e"), 16);
         for (Button b : new Button[]{closeDay, days}) {
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(48), 1f);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(44), 1f);
             lp.setMargins(dp(4), 0, dp(4), 0);
             bar2.addView(b, lp);
         }
@@ -146,11 +146,11 @@ public class MainActivity extends Activity {
         LinearLayout bar3 = new LinearLayout(this);
         bar3.setPadding(dp(8), 0, dp(8), dp(8));
         bar3.setBackgroundColor(Color.WHITE);
-        Button aiPhoto = btn("AI: Take Photo", Color.parseColor("#be185d"), 14);
-        Button aiGal = btn("AI: From Gallery", Color.parseColor("#9d174d"), 14);
-        Button aiSet = btn("AI Settings", Color.parseColor("#475569"), 14);
+        Button aiPhoto = btn("AI Photo", Color.parseColor("#be185d"), 13);
+        Button aiGal = btn("AI Gallery", Color.parseColor("#9d174d"), 13);
+        Button aiSet = btn("AI Settings", Color.parseColor("#475569"), 13);
         for (Button b : new Button[]{aiPhoto, aiGal, aiSet}) {
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(48), 1f);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(44), 1f);
             lp.setMargins(dp(4), 0, dp(4), 0);
             bar3.addView(b, lp);
         }
@@ -271,7 +271,7 @@ public class MainActivity extends Activity {
             subViews[i].setText(counts[i] == 0 ? "" : money.format((long) DENOMS[i] * counts[i]));
         }
         totalView.setText(money.format(total()));
-        piecesView.setText(pieces() + " notes / coins   |   long-press a note to add a quantity");
+        piecesView.setText(pieces() + " notes   |   long-press a note = add quantity");
         storeCurrent();
     }
 
@@ -861,8 +861,18 @@ public class MainActivity extends Activity {
         final java.util.ArrayList<String> shots = new java.util.ArrayList<>(aiShots);
         new Thread(() -> {
             try {
-                String text = "claude".equals(prov) ? callClaude(key, mdl.isEmpty() ? "claude-sonnet-5-5" : mdl, shots)
-                        : callGemini(key, mdl.isEmpty() ? "gemini-2.5-flash" : mdl, shots);
+                String text;
+                if ("claude".equals(prov)) text = callClaude(key, mdl.isEmpty() ? "claude-sonnet-5-5" : mdl, shots);
+                else {
+                    // newest first; an old model name returns 404 for new API keys, so fall through to the next one
+                    String[] tryList = mdl.isEmpty() ? new String[]{"gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-flash-latest", "gemini-flash-lite-latest"} : new String[]{mdl};
+                    text = null; Exception last = null;
+                    for (String m : tryList) {
+                        try { text = callGemini(key, m, shots); break; }
+                        catch (Exception ex) { last = ex; if (ex.getMessage() == null || !ex.getMessage().startsWith("HTTP 404")) throw ex; }
+                    }
+                    if (text == null) throw last;
+                }
                 int a = text.indexOf('{'), z = text.lastIndexOf('}');
                 if (a < 0 || z < a) throw new Exception("AI did not return counts: " + text);
                 JSONObject j = new JSONObject(text.substring(a, z + 1));
