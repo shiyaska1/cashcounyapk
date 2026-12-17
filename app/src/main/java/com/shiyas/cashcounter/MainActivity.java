@@ -1,6 +1,15 @@
 package com.shiyas.cashcounter;
 
+import android.Manifest;
 import android.app.Activity;
+import android.app.Dialog;
+import android.content.pm.PackageManager;
+import android.graphics.SurfaceTexture;
+import android.hardware.Camera;
+import android.os.Build;
+import android.view.TextureView;
+import android.widget.HorizontalScrollView;
+import android.widget.SeekBar;
 import android.app.AlertDialog;
 import android.content.SharedPreferences;
 import android.graphics.Color;
@@ -95,12 +104,14 @@ public class MainActivity extends Activity {
         Button save = btn("Save", Color.parseColor("#15803d"), 16);
         Button hist = btn("History", Color.parseColor("#2563eb"), 16);
         Button reset = btn("Reset", Color.parseColor("#dc2626"), 16);
-        for (Button b : new Button[]{save, hist, reset}) {
+        Button cam = btn("Camera", Color.parseColor("#7c3aed"), 16);
+        for (Button b : new Button[]{cam, save, hist, reset}) {
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(52), 1f);
             lp.setMargins(dp(4), 0, dp(4), 0);
             bar.addView(b, lp);
         }
         root.addView(bar, new LinearLayout.LayoutParams(-1, -2));
+        cam.setOnClickListener(v -> openCamera());
         save.setOnClickListener(v -> saveDialog());
         hist.setOnClickListener(v -> showHistory());
         reset.setOnClickListener(v -> new AlertDialog.Builder(this)
@@ -273,4 +284,147 @@ public class MainActivity extends Activity {
     }
 
     Object safe(JSONArray a, int i) { try { return a.get(i); } catch (Exception e) { return new JSONObject(); } }
+
+    // ---------- Camera counting: every time darkness comes in front of the camera, count 1 ----------
+    Camera camera; Dialog camDlg; TextView camInfo; int camSel = 4;
+    boolean camDark = false; float camBase = -1, camSens = 0.55f; int camFrames = 0;
+    Button[] camBtns;
+
+    void openCamera() {
+        if (Build.VERSION.SDK_INT >= 23 && checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.CAMERA}, 7); return;
+        }
+        showCamera();
+    }
+
+    @Override public void onRequestPermissionsResult(int c, String[] p, int[] r) {
+        if (c == 7 && r.length > 0 && r[0] == PackageManager.PERMISSION_GRANTED) showCamera();
+        else if (c == 7) Toast.makeText(this, "Camera permission is needed", Toast.LENGTH_LONG).show();
+    }
+
+    void updateCamInfo() {
+        if (camInfo == null) return;
+        camInfo.setText("Counting " + DENOMS[camSel] + "   x " + counts[camSel] + "\nTotal " + money.format(total())
+                + (camDark ? "\n\u25CF DARK" : "\n\u25CB light"));
+        if (camBtns != null) for (int i = 0; i < camBtns.length; i++)
+            camBtns[i].setBackground(bg(Color.parseColor(i == camSel ? "#16a34a" : "#475569"), 10));
+    }
+
+    void showCamera() {
+        camDark = false; camBase = -1; camFrames = 0;
+        camDlg = new Dialog(this, android.R.style.Theme_Material_Light_NoActionBar_Fullscreen);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackgroundColor(Color.BLACK);
+
+        TextureView tv = new TextureView(this);
+        box.addView(tv, new LinearLayout.LayoutParams(-1, 0, 1f));
+
+        camInfo = new TextView(this);
+        camInfo.setTextColor(Color.WHITE); camInfo.setTextSize(20); camInfo.setGravity(Gravity.CENTER);
+        camInfo.setPadding(dp(8), dp(8), dp(8), dp(4));
+        box.addView(camInfo, new LinearLayout.LayoutParams(-1, -2));
+
+        TextView hint = new TextView(this);
+        hint.setText("Pick the note value, hold the phone so the notes pass in front of the camera. Each dark pass = 1.");
+        hint.setTextColor(Color.parseColor("#cbd5e1")); hint.setTextSize(12); hint.setGravity(Gravity.CENTER);
+        hint.setPadding(dp(12), 0, dp(12), dp(6));
+        box.addView(hint, new LinearLayout.LayoutParams(-1, -2));
+
+        HorizontalScrollView hs = new HorizontalScrollView(this);
+        LinearLayout dr = new LinearLayout(this);
+        dr.setPadding(dp(6), 0, dp(6), 0);
+        hs.addView(dr);
+        camBtns = new Button[DENOMS.length];
+        for (int i = 0; i < DENOMS.length; i++) {
+            final int k = i;
+            Button b = btn(String.valueOf(DENOMS[i]), Color.parseColor("#475569"), 18);
+            camBtns[i] = b;
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(78), dp(48));
+            lp.setMargins(dp(4), 0, dp(4), 0);
+            dr.addView(b, lp);
+            b.setOnClickListener(v -> { camSel = k; updateCamInfo(); });
+        }
+        box.addView(hs, new LinearLayout.LayoutParams(-1, -2));
+
+        LinearLayout sr = new LinearLayout(this);
+        sr.setGravity(Gravity.CENTER_VERTICAL); sr.setPadding(dp(12), dp(6), dp(12), dp(2));
+        TextView sl = new TextView(this); sl.setText("Sensitivity"); sl.setTextColor(Color.WHITE);
+        sr.addView(sl);
+        SeekBar sb = new SeekBar(this); sb.setMax(100); sb.setProgress(50);
+        sr.addView(sb, new LinearLayout.LayoutParams(0, -2, 1f));
+        box.addView(sr, new LinearLayout.LayoutParams(-1, -2));
+        sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            public void onProgressChanged(SeekBar b, int v, boolean u) { camSens = 0.75f - v * 0.005f; } // right = more sensitive
+            public void onStartTrackingTouch(SeekBar b) { }
+            public void onStopTrackingTouch(SeekBar b) { }
+        });
+
+        LinearLayout ar = new LinearLayout(this);
+        ar.setPadding(dp(8), dp(4), dp(8), dp(10));
+        Button minus = btn("-1", Color.parseColor("#64748b"), 18);
+        Button done = btn("Done", Color.parseColor("#dc2626"), 18);
+        LinearLayout.LayoutParams l1 = new LinearLayout.LayoutParams(0, dp(52), 1f); l1.setMargins(dp(4), 0, dp(4), 0);
+        LinearLayout.LayoutParams l2 = new LinearLayout.LayoutParams(0, dp(52), 2f); l2.setMargins(dp(4), 0, dp(4), 0);
+        ar.addView(minus, l1); ar.addView(done, l2);
+        box.addView(ar, new LinearLayout.LayoutParams(-1, -2));
+        minus.setOnClickListener(v -> { if (counts[camSel] > 0) { counts[camSel]--; refresh(); updateCamInfo(); } });
+        done.setOnClickListener(v -> camDlg.dismiss());
+
+        camDlg.setContentView(box);
+        camDlg.setOnDismissListener(d -> stopCamera());
+        tv.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
+            public void onSurfaceTextureAvailable(SurfaceTexture st, int w, int h) { startCamera(st); }
+            public void onSurfaceTextureSizeChanged(SurfaceTexture st, int w, int h) { }
+            public boolean onSurfaceTextureDestroyed(SurfaceTexture st) { stopCamera(); return true; }
+            public void onSurfaceTextureUpdated(SurfaceTexture st) { }
+        });
+        camDlg.show();
+        updateCamInfo();
+    }
+
+    void startCamera(SurfaceTexture st) {
+        try {
+            camera = Camera.open();
+            Camera.Parameters pr = camera.getParameters();
+            Camera.Size best = null;
+            for (Camera.Size z : pr.getSupportedPreviewSizes())
+                if (best == null || Math.abs(z.width * z.height - 640 * 480) < Math.abs(best.width * best.height - 640 * 480)) best = z;
+            if (best != null) pr.setPreviewSize(best.width, best.height);
+            try { pr.setPreviewFpsRange(30000, 30000); } catch (Exception ignored) { }
+            camera.setParameters(pr);
+            camera.setDisplayOrientation(90);
+            final int w = pr.getPreviewSize().width, h = pr.getPreviewSize().height;
+            camera.setPreviewTexture(st);
+            camera.setPreviewCallback((data, c) -> onFrame(data, w * h));
+            camera.startPreview();
+        } catch (Exception e) {
+            Toast.makeText(this, "Camera could not start: " + e.getMessage(), Toast.LENGTH_LONG).show();
+            stopCamera();
+        }
+    }
+
+    void stopCamera() {
+        try { if (camera != null) { camera.setPreviewCallback(null); camera.stopPreview(); camera.release(); } } catch (Exception ignored) { }
+        camera = null;
+    }
+
+    // Brightness of the frame; light -> dark = one note passed
+    void onFrame(byte[] y, int n) {
+        if (y == null || y.length < n) return;
+        long sum = 0; int c = 0;
+        for (int i = 0; i < n; i += 11) { sum += (y[i] & 0xff); c++; }
+        float luma = sum / (float) Math.max(1, c);
+        camFrames++;
+        if (camBase < 0) camBase = luma;
+        if (!camDark) {
+            if (camFrames > 12 && luma < camBase * camSens) {
+                camDark = true; counts[camSel]++; refresh(); buzz(); updateCamInfo();
+            } else if (luma > camBase * 0.8f) {
+                camBase = camBase * 0.95f + luma * 0.05f;   // follow slow lighting changes
+            }
+        } else if (luma > camBase * Math.min(0.95f, camSens + 0.2f)) {
+            camDark = false; updateCamInfo();
+        }
+    }
 }
