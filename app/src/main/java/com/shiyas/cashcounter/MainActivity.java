@@ -146,16 +146,18 @@ public class MainActivity extends Activity {
         LinearLayout bar3 = new LinearLayout(this);
         bar3.setPadding(dp(8), 0, dp(8), dp(8));
         bar3.setBackgroundColor(Color.WHITE);
-        Button aiPhoto = btn("AI Photo Count", Color.parseColor("#be185d"), 16);
-        Button aiSet = btn("AI Settings", Color.parseColor("#475569"), 16);
-        for (Button b : new Button[]{aiPhoto, aiSet}) {
+        Button aiPhoto = btn("AI: Take Photo", Color.parseColor("#be185d"), 14);
+        Button aiGal = btn("AI: From Gallery", Color.parseColor("#9d174d"), 14);
+        Button aiSet = btn("AI Settings", Color.parseColor("#475569"), 14);
+        for (Button b : new Button[]{aiPhoto, aiGal, aiSet}) {
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(48), 1f);
             lp.setMargins(dp(4), 0, dp(4), 0);
             bar3.addView(b, lp);
         }
         root.addView(bar2, new LinearLayout.LayoutParams(-1, -2));
         root.addView(bar3, new LinearLayout.LayoutParams(-1, -2));
-        aiPhoto.setOnClickListener(v -> aiStart());
+        aiPhoto.setOnClickListener(v -> aiStart(0));
+        aiGal.setOnClickListener(v -> aiStart(1));
         aiSet.setOnClickListener(v -> aiSettings());
         closeDay.setOnClickListener(v -> closeDayDialog());
         days.setOnClickListener(v -> showDays());
@@ -713,29 +715,32 @@ public class MainActivity extends Activity {
 
     final java.util.ArrayList<String> aiShots = new java.util.ArrayList<>();
 
-    void aiStart() {
+    void aiStart(int src) {
         if (!sp.getBoolean("ai_on", true) || sp.getString("ai_key", "").isEmpty()) {
             Toast.makeText(this, "First enable AI and paste your API key here, press Save, then tap AI Photo Count again", Toast.LENGTH_LONG).show();
             aiSettings(); return;
         }
         aiShots.clear();
-        aiPickSource();
+        aiSource(src);
+    }
+
+    void aiSource(int which) {
+        if (which == 0) {
+            if (Build.VERSION.SDK_INT >= 23 && checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                pendingAi = true; requestPermissions(new String[]{Manifest.permission.CAMERA}, 7);
+            } else takeAiPhoto();
+        } else {
+            Intent i = new Intent(Intent.ACTION_GET_CONTENT);
+            i.setType("image/*");
+            i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+            startActivityForResult(Intent.createChooser(i, "Choose photos"), 22);
+        }
     }
 
     void aiPickSource() {
         new AlertDialog.Builder(this).setTitle("Photo " + (aiShots.size() + 1))
-                .setItems(new String[]{"Take a photo", "Choose from gallery (can pick several)"}, (d, which) -> {
-                    if (which == 0) {
-                        if (Build.VERSION.SDK_INT >= 23 && checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-                            pendingAi = true; requestPermissions(new String[]{Manifest.permission.CAMERA}, 7);
-                        } else takeAiPhoto();
-                    } else {
-                        Intent i = new Intent(Intent.ACTION_GET_CONTENT);
-                        i.setType("image/*");
-                        i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
-                        startActivityForResult(Intent.createChooser(i, "Photos"), 22);
-                    }
-                }).setNegativeButton("Cancel", null).show();
+                .setItems(new String[]{"Take a photo", "Choose from gallery (can pick several)"}, (d, which) -> aiSource(which))
+                .setNegativeButton("Cancel", null).show();
     }
 
     void takeAiPhoto() {
