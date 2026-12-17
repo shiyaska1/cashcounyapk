@@ -15,6 +15,8 @@ import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.media.AudioManager;
+import android.media.ToneGenerator;
 import android.os.Bundle;
 import android.os.Vibrator;
 import android.text.InputType;
@@ -154,7 +156,7 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams mp = new LinearLayout.LayoutParams(dp(44), dp(44));
         mp.setMargins(dp(8), 0, 0, 0);
         r.addView(minus, mp);
-        minus.setOnClickListener(v -> { if (counts[i] > 0) { counts[i]--; refresh(); } });
+        minus.setOnClickListener(v -> { if (counts[i] > 0) { counts[i]--; refresh(); beep(false); } });
 
         TextView c = new TextView(this);
         c.setGravity(Gravity.CENTER); c.setTextSize(22); c.setTypeface(Typeface.DEFAULT_BOLD);
@@ -165,7 +167,7 @@ public class MainActivity extends Activity {
 
         Button plus = btn("+", Color.parseColor("#64748b"), 22);
         r.addView(plus, new LinearLayout.LayoutParams(dp(44), dp(44)));
-        plus.setOnClickListener(v -> { counts[i]++; refresh(); });
+        plus.setOnClickListener(v -> { counts[i]++; refresh(); beep(true); });
 
         TextView sub = new TextView(this);
         sub.setGravity(Gravity.END | Gravity.CENTER_VERTICAL); sub.setTextSize(16);
@@ -177,7 +179,21 @@ public class MainActivity extends Activity {
         return r;
     }
 
+    ToneGenerator tone;
+    void beep(boolean up) {
+        try {
+            if (tone == null) tone = new ToneGenerator(AudioManager.STREAM_MUSIC, 90);
+            tone.startTone(up ? ToneGenerator.TONE_PROP_BEEP : ToneGenerator.TONE_PROP_NACK, up ? 90 : 150);
+        } catch (Exception ignored) { }
+    }
+
+    @Override protected void onDestroy() {
+        if (tone != null) { tone.release(); tone = null; }
+        super.onDestroy();
+    }
+
     void buzz() {
+        beep(true);
         try { Vibrator vb = (Vibrator) getSystemService(VIBRATOR_SERVICE); if (vb != null) vb.vibrate(15); } catch (Exception ignored) { }
     }
 
@@ -382,7 +398,7 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams l2 = new LinearLayout.LayoutParams(0, dp(52), 2f); l2.setMargins(dp(4), 0, dp(4), 0);
         ar.addView(torchBtn, l1); ar.addView(minus, l1); ar.addView(done, l2);
         box.addView(ar, new LinearLayout.LayoutParams(-1, -2));
-        minus.setOnClickListener(v -> { if (counts[camSel] > 0) { counts[camSel]--; refresh(); updateCamInfo(); } });
+        minus.setOnClickListener(v -> { if (counts[camSel] > 0) { counts[camSel]--; refresh(); updateCamInfo(); beep(false); } });
         done.setOnClickListener(v -> camDlg.dismiss());
         torchBtn.setOnClickListener(v -> { torch = !torch; applyTorch(); });
 
