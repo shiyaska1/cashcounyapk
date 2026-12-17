@@ -618,7 +618,7 @@ public class MainActivity extends Activity {
     // ---------- AI photo counting (Gemini or Claude) ----------
     boolean pendingAi = false;
     AlertDialog busy;
-    static final String AI_PROMPT = "This photo shows currency banknotes (and possibly coins). Count how many of each denomination are visible. "
+    static final String AI_PROMPT = "These photos show the SAME pile of currency (several photos = different sides/angles of one pile; count the pile ONCE, never add the photos together, and use all views to confirm the count). The pile consists of currency banknotes (and possibly coins). Count how many of each denomination there are. Images may be black and white: use the printed numbers. "
             + "Valid denominations: 1000, 500, 200, 100, 50, 20, 10, 5, 1. Count every note, also overlapping or stacked notes when their edges or corners are visible. "
             + "Reply with ONLY a JSON object that maps denomination to count, for example {\"500\":3,\"100\":2}. Leave out denominations that are not present.";
 
@@ -630,6 +630,10 @@ public class MainActivity extends Activity {
         on.setText("AI counting enabled (off = manual only)");
         on.setChecked(sp.getBoolean("ai_on", false));
         box.addView(on);
+        final CheckBox bw = new CheckBox(this);
+        bw.setText("Send black & white, sharpened, small photos (faster)");
+        bw.setChecked(sp.getBoolean("ai_bw", true));
+        box.addView(bw);
         final Spinner prov = new Spinner(this);
         prov.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, new String[]{"Google Gemini", "Anthropic Claude"}));
         prov.setSelection("claude".equals(sp.getString("ai_provider", "gemini")) ? 1 : 0);
@@ -650,6 +654,7 @@ public class MainActivity extends Activity {
                 .setPositiveButton("Save", (d, w) -> {
                     SharedPreferences.Editor ed = sp.edit();
                     ed.putBoolean("ai_on", on.isChecked());
+                    ed.putBoolean("ai_bw", bw.isChecked());
                     ed.putString("ai_provider", prov.getSelectedItemPosition() == 1 ? "claude" : "gemini");
                     String k = key.getText().toString().trim();
                     if (!k.isEmpty()) ed.putString("ai_key", k);
@@ -659,11 +664,18 @@ public class MainActivity extends Activity {
                 }).setNegativeButton("Cancel", null).show();
     }
 
+    final java.util.ArrayList<String> aiShots = new java.util.ArrayList<>();
+
     void aiStart() {
         if (!sp.getBoolean("ai_on", false)) { Toast.makeText(this, "AI is OFF - turn it on in AI Settings", Toast.LENGTH_LONG).show(); return; }
         if (sp.getString("ai_key", "").isEmpty()) { Toast.makeText(this, "Enter your API key in AI Settings first", Toast.LENGTH_LONG).show(); return; }
-        new AlertDialog.Builder(this).setTitle("AI photo count")
-                .setItems(new String[]{"Take a photo", "Choose from gallery"}, (d, which) -> {
+        aiShots.clear();
+        aiPickSource();
+    }
+
+    void aiPickSource() {
+        new AlertDialog.Builder(this).setTitle("Photo " + (aiShots.size() + 1))
+                .setItems(new String[]{"Take a photo", "Choose from gallery (can pick several)"}, (d, which) -> {
                     if (which == 0) {
                         if (Build.VERSION.SDK_INT >= 23 && checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
                             pendingAi = true; requestPermissions(new String[]{Manifest.permission.CAMERA}, 7);
@@ -671,9 +683,10 @@ public class MainActivity extends Activity {
                     } else {
                         Intent i = new Intent(Intent.ACTION_GET_CONTENT);
                         i.setType("image/*");
-                        startActivityForResult(Intent.createChooser(i, "Photo"), 22);
+                        i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                        startActivityForResult(Intent.createChooser(i, "Photos"), 22);
                     }
-                }).show();
+                }).setNegativeButton("Cancel", null).show();
     }
 
     void takeAiPhoto() {
@@ -691,10 +704,61 @@ public class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
-        if (res != RESULT_OK) return;
-        Uri u = req == 21 ? Uri.parse("content://com.shiyas.cashcounter.photos/photo.jpg") : (data == null ? null : data.getData());
-        if (u == null) return;
-        aiAnalyze(u);
+        if (res != RESULT_OK) { if (!aiShots.isEmpty()) aiShotsDialog(); return; }
+        final java.util.ArrayList<Uri> uris = new java.util.ArrayList<>();
+        if (req == 21) uris.add(Uri.parse("content://com.shiyas.cashcounter.photos/photo.jpg"));
+        else if (data != null) {
+            if (data.getClipData() != null) for (int i = 0; i < data.getClipData().getItemCount(); i++) uris.add(data.getClipData().getItemAt(i).getUri());
+            else if (data.getData() != null) uris.add(data.getData());
+        }
+        if (uris.isEmpty()) return;
+        busy = new AlertDialog.Builder(this).setMessage("Preparing photo...").setCancelable(false).show();
+        final boolean bw = sp.getBoolean("ai_bw", true);
+        new Thread(() -> {
+            String err = null;
+            for (Uri u : uris) {
+                try {
+                    Bitmap b = prep(loadPhoto(u), bw);
+                    ByteArrayOutputStream bo = new ByteArrayOutputStream();
+                    b.compress(Bitmap.CompressFormat.JPEG, bw ? 70 : 75, bo);
+                    aiShots.add(Base64.encodeToString(bo.toByteArray(), Base64.NO_WRAP));
+                } catch (Exception e) { err = String.valueOf(e.getMessage()); }
+            }
+            final String fe = err;
+            runOnUiThread(() -> {
+                if (busy != null) busy.dismiss();
+                if (fe != null) Toast.makeText(this, "Photo problem: " + fe, Toast.LENGTH_LONG).show();
+                if (!aiShots.isEmpty()) aiShotsDialog();
+            });
+        }).start();
+    }
+
+    void aiShotsDialog() {
+        new AlertDialog.Builder(this).setTitle(aiShots.size() + " photo(s) ready")
+                .setMessage("Tip: add a photo of another side (top, bottom, edge) of the same pile - the AI confirms the count from all views.")
+                .setPositiveButton("Count now", (d, w) -> aiAnalyze())
+                .setNeutralButton("Add another side", (d, w) -> aiPickSource())
+                .setNegativeButton("Clear", (d, w) -> aiShots.clear()).show();
+    }
+
+    // small, grey, sharpened picture = quicker upload and answer
+    Bitmap prep(Bitmap b, boolean gray) {
+        float sc = 1024f / Math.max(b.getWidth(), b.getHeight());
+        if (sc < 1f) b = Bitmap.createScaledBitmap(b, Math.round(b.getWidth() * sc), Math.round(b.getHeight() * sc), true);
+        if (!gray) return b;
+        int w = b.getWidth(), h = b.getHeight();
+        int[] px = new int[w * h], g = new int[w * h], o = new int[w * h];
+        b.getPixels(px, 0, w, 0, 0, w, h);
+        for (int i = 0; i < px.length; i++) { int c = px[i]; g[i] = (int) (0.299 * ((c >> 16) & 255) + 0.587 * ((c >> 8) & 255) + 0.114 * (c & 255)); }
+        for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+            int i = y * w + x, v = g[i];
+            if (x > 0 && y > 0 && x < w - 1 && y < h - 1) {
+                v = 5 * g[i] - g[i - 1] - g[i + 1] - g[i - w] - g[i + w];
+                v = v < 0 ? 0 : v > 255 ? 255 : v;
+            }
+            o[i] = 0xff000000 | (v << 16) | (v << 8) | v;
+        }
+        return Bitmap.createBitmap(o, w, h, Bitmap.Config.ARGB_8888);
     }
 
     Bitmap loadPhoto(Uri u) throws Exception {
@@ -713,31 +777,27 @@ public class MainActivity extends Activity {
             deg = ori == 6 ? 90 : ori == 3 ? 180 : ori == 8 ? 270 : 0;
         } catch (Exception ignored) { }
         if (deg != 0) { Matrix m = new Matrix(); m.postRotate(deg); b = Bitmap.createBitmap(b, 0, 0, b.getWidth(), b.getHeight(), m, true); }
-        float sc = 1568f / Math.max(b.getWidth(), b.getHeight());
-        if (sc < 1f) b = Bitmap.createScaledBitmap(b, Math.round(b.getWidth() * sc), Math.round(b.getHeight() * sc), true);
         return b;
     }
 
-    void aiAnalyze(final Uri u) {
-        busy = new AlertDialog.Builder(this).setMessage("AI is counting the notes...").setCancelable(false).show();
+    void aiAnalyze() {
+        busy = new AlertDialog.Builder(this).setMessage("AI is counting the notes (" + aiShots.size() + " photo(s))...").setCancelable(false).show();
         final String prov = sp.getString("ai_provider", "gemini"), key = sp.getString("ai_key", ""), mdl = sp.getString("ai_model", "");
+        final java.util.ArrayList<String> shots = new java.util.ArrayList<>(aiShots);
         new Thread(() -> {
             try {
-                Bitmap b = loadPhoto(u);
-                ByteArrayOutputStream bo = new ByteArrayOutputStream();
-                b.compress(Bitmap.CompressFormat.JPEG, 85, bo);
-                String b64 = Base64.encodeToString(bo.toByteArray(), Base64.NO_WRAP);
-                String text = "claude".equals(prov) ? callClaude(key, mdl.isEmpty() ? "claude-sonnet-5-5" : mdl, b64)
-                        : callGemini(key, mdl.isEmpty() ? "gemini-2.5-flash" : mdl, b64);
+                String text = "claude".equals(prov) ? callClaude(key, mdl.isEmpty() ? "claude-sonnet-5-5" : mdl, shots)
+                        : callGemini(key, mdl.isEmpty() ? "gemini-2.5-flash" : mdl, shots);
                 int a = text.indexOf('{'), z = text.lastIndexOf('}');
                 if (a < 0 || z < a) throw new Exception("AI did not return counts: " + text);
                 JSONObject j = new JSONObject(text.substring(a, z + 1));
                 final int[] found = new int[DENOMS.length];
                 for (int i = 0; i < DENOMS.length; i++) found[i] = Math.max(0, j.optInt(String.valueOf(DENOMS[i]), 0));
-                runOnUiThread(() -> { if (busy != null) busy.dismiss(); aiResult(found); });
+                runOnUiThread(() -> { if (busy != null) busy.dismiss(); aiShots.clear(); aiResult(found); });
             } catch (final Exception e) {
                 runOnUiThread(() -> { if (busy != null) busy.dismiss();
-                    new AlertDialog.Builder(this).setTitle("AI count failed").setMessage(String.valueOf(e.getMessage())).setPositiveButton("OK", null).show(); });
+                    new AlertDialog.Builder(this).setTitle("AI count failed").setMessage(String.valueOf(e.getMessage()))
+                            .setPositiveButton("OK", null).setNeutralButton("Retry", (d, w) -> aiAnalyze()).show(); });
             }
         }).start();
     }
@@ -759,23 +819,24 @@ public class MainActivity extends Activity {
         return r;
     }
 
-    String callGemini(String key, String model, String b64) throws Exception {
-        JSONObject img = new JSONObject().put("inline_data", new JSONObject().put("mime_type", "image/jpeg").put("data", b64));
-        JSONObject txt = new JSONObject().put("text", AI_PROMPT);
+    String callGemini(String key, String model, java.util.List<String> shots) throws Exception {
+        JSONArray parts = new JSONArray().put(new JSONObject().put("text", AI_PROMPT));
+        for (String b64 : shots) parts.put(new JSONObject().put("inline_data", new JSONObject().put("mime_type", "image/jpeg").put("data", b64)));
         JSONObject body = new JSONObject()
-                .put("contents", new JSONArray().put(new JSONObject().put("parts", new JSONArray().put(txt).put(img))))
+                .put("contents", new JSONArray().put(new JSONObject().put("parts", parts)))
                 .put("generationConfig", new JSONObject().put("responseMimeType", "application/json").put("temperature", 0));
         String r = post("https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent",
                 new String[][]{{"x-goog-api-key", key}}, body.toString());
         return new JSONObject(r).getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("text");
     }
 
-    String callClaude(String key, String model, String b64) throws Exception {
-        JSONObject img = new JSONObject().put("type", "image").put("source",
-                new JSONObject().put("type", "base64").put("media_type", "image/jpeg").put("data", b64));
-        JSONObject txt = new JSONObject().put("type", "text").put("text", AI_PROMPT);
+    String callClaude(String key, String model, java.util.List<String> shots) throws Exception {
+        JSONArray content = new JSONArray();
+        for (String b64 : shots) content.put(new JSONObject().put("type", "image").put("source",
+                new JSONObject().put("type", "base64").put("media_type", "image/jpeg").put("data", b64)));
+        content.put(new JSONObject().put("type", "text").put("text", AI_PROMPT));
         JSONObject body = new JSONObject().put("model", model).put("max_tokens", 400)
-                .put("messages", new JSONArray().put(new JSONObject().put("role", "user").put("content", new JSONArray().put(img).put(txt))));
+                .put("messages", new JSONArray().put(new JSONObject().put("role", "user").put("content", content)));
         String r = post("https://api.anthropic.com/v1/messages",
                 new String[][]{{"x-api-key", key}, {"anthropic-version", "2023-06-01"}}, body.toString());
         return new JSONObject(r).getJSONArray("content").getJSONObject(0).getString("text");
