@@ -644,23 +644,21 @@ public class MainActivity extends Activity {
     boolean pendingAi = false;
     AlertDialog busy;
     String aiRemark = "";
+    int aiDenom = 0, aiLastSrc = 0;
     String aiPrompt() {
         int hint = sp.getInt("ai_bundle", 0);
-        return "These photos show the SAME pile of currency (several photos = different sides/angles of one pile). "
-            + "The notes are often in BUNDLES or STACKS. The number of notes in a bundle is NOT fixed - every bundle can hold any number, so never assume a standard size such as 100. "
-            + "Work out the real number of individual notes in each bundle yourself. Method, in this order: "
-            + "(1) find the denomination of each bundle/stack from the printed number or the colour; "
-            + "(2) on the side view of a stack, detect the thin sharp edge lines (each line is one note) and COUNT them - count carefully, in groups of ten, and count again to confirm; "
-            + "(3) where single lines cannot be separated, estimate from the stack thickness relative to a note width/length and a note thickness of about 0.1 mm, "
-            + "or compare with another bundle whose lines you could count, or any other method that gives the most reliable number; "
-            + "(4) use every photo to cross-check (e.g. top view for the number of stacks, side view for the notes per stack), then add loose notes. "
-            + "Count the pile ONCE: never add the photos together. Images may be black and white: use the printed numbers. "
+        return "The photos show ONE pile of banknotes, all of the same denomination " + DENOMS[aiDenom] + ". "
+            + "The denomination is already known - do NOT identify it. Your ONLY job is to count how many individual notes are in the pile. "
+            + "Several photos = different sides/angles of the SAME pile: count the pile ONCE, never add the photos together. "
+            + "The notes may be loose, in stacks, or in bundles; the number of notes in a bundle is NOT fixed, so never assume a standard size. "
+            + "Method: on the side view of a stack, detect the thin sharp edge lines (each line is one note) and COUNT them carefully, in groups of ten, then count again to confirm; "
+            + "where single lines cannot be separated, estimate from the stack thickness (one note is about 0.1 mm) or by comparing with a part you could count; "
+            + "use all photos to cross-check, then add loose notes. "
             + (hint > 0 ? "A banded bank bundle often holds about " + hint + " notes, but verify by counting the edges. " : "")
-            + "Valid denominations: 1000, 500, 200, 100, 50, 20, 10, 5, 1. "
-            + "Reply with ONLY a JSON object: the keys are the denominations and the values are the TOTAL number of notes of that denomination, "
-            + "plus \"confidence\" (high, medium or low) and \"remarks\" (one or two short sentences: which method you used per bundle and the likely range if unsure). "
-            + "Example: {\"500\":137,\"100\":40,\"confidence\":\"medium\",\"remarks\":\"500 stack: counted 137 edge lines; 100 stack: about 40 from thickness (+-5)\"}. "
-            + "Leave out denominations that are not present.";
+            + "BE HONEST ABOUT DOUBT: if the photo is blurry, dark, cut off, the edges cannot be told apart, notes are hidden, or your two counts disagree, set \"doubt\" to true "
+            + "and explain in \"reason\" what is wrong and what photo would help (for example: closer photo of the side edge, better light). "
+            + "Reply with ONLY a JSON object: {\"count\": <integer>, \"confidence\": \"high\"|\"medium\"|\"low\", \"doubt\": <true|false>, \"reason\": \"<one or two short sentences>\"}. "
+            + "Example: {\"count\":137,\"confidence\":\"high\",\"doubt\":false,\"reason\":\"counted 137 edge lines twice\"}.";
     }
 
     void aiSettings() {
@@ -720,8 +718,12 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "First enable AI and paste your API key here, press Save, then tap AI Photo Count again", Toast.LENGTH_LONG).show();
             aiSettings(); return;
         }
-        aiShots.clear();
-        aiSource(src);
+        final int fsrc = src;
+        String[] names = new String[DENOMS.length];
+        for (int i = 0; i < DENOMS.length; i++) names[i] = String.valueOf(DENOMS[i]);
+        new AlertDialog.Builder(this).setTitle("Which note are you counting?")
+                .setItems(names, (d, which) -> { aiDenom = which; aiShots.clear(); aiLastSrc = fsrc; aiSource(fsrc); })
+                .setNegativeButton("Cancel", null).show();
     }
 
     void aiSource(int which) {
@@ -738,7 +740,7 @@ public class MainActivity extends Activity {
     }
 
     void aiPickSource() {
-        new AlertDialog.Builder(this).setTitle("Photo " + (aiShots.size() + 1))
+        new AlertDialog.Builder(this).setTitle(DENOMS[aiDenom] + " notes - photo " + (aiShots.size() + 1))
                 .setItems(new String[]{"Take a photo", "Choose from gallery (can pick several)"}, (d, which) -> aiSource(which))
                 .setNegativeButton("Cancel", null).show();
     }
@@ -839,7 +841,7 @@ public class MainActivity extends Activity {
         pb.setOrientation(LinearLayout.VERTICAL);
         pb.setPadding(dp(22), dp(18), dp(22), dp(10));
         TextView pm = new TextView(this);
-        pm.setText("AI is counting the notes (" + aiShots.size() + " photo(s))..."); pm.setTextSize(16);
+        pm.setText("AI is counting the " + DENOMS[aiDenom] + " notes (" + aiShots.size() + " photo(s))..."); pm.setTextSize(16);
         pb.addView(pm);
         ProgressBar bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         bar.setIndeterminate(true);
@@ -876,10 +878,11 @@ public class MainActivity extends Activity {
                 int a = text.indexOf('{'), z = text.lastIndexOf('}');
                 if (a < 0 || z < a) throw new Exception("AI did not return counts: " + text);
                 JSONObject j = new JSONObject(text.substring(a, z + 1));
-                final int[] found = new int[DENOMS.length];
-                for (int i = 0; i < DENOMS.length; i++) found[i] = Math.max(0, j.optInt(String.valueOf(DENOMS[i]), 0));
-                aiRemark = ("Confidence: " + j.optString("confidence", "?") + (j.optString("remarks").isEmpty() ? "" : "\n" + j.optString("remarks")));
-                runOnUiThread(() -> { if (busy != null) busy.dismiss(); aiShots.clear(); aiResult(found); });
+                final int count = Math.max(0, j.optInt("count", 0));
+                final String conf = j.optString("confidence", "low").toLowerCase(Locale.ROOT);
+                final boolean doubt = j.optBoolean("doubt", false) || "low".equals(conf) || count == 0;
+                final String reason = j.optString("reason", "");
+                runOnUiThread(() -> { if (busy != null) busy.dismiss(); aiResult(count, conf, doubt, reason); });
             } catch (final Exception e) {
                 runOnUiThread(() -> { if (busy != null) busy.dismiss();
                     new AlertDialog.Builder(this).setTitle("AI count failed").setMessage(String.valueOf(e.getMessage()))
@@ -928,15 +931,24 @@ public class MainActivity extends Activity {
         return new JSONObject(r).getJSONArray("content").getJSONObject(0).getString("text");
     }
 
-    void aiResult(final int[] found) {
-        StringBuilder sb = new StringBuilder(); long t = 0; int n = 0;
-        for (int i = 0; i < DENOMS.length; i++) if (found[i] > 0) { sb.append(DENOMS[i]).append(" x ").append(found[i]).append("\n"); t += (long) DENOMS[i] * found[i]; n += found[i]; }
-        if (n == 0) { new AlertDialog.Builder(this).setMessage("The AI found no notes in this photo. Try a clearer, closer photo.").setPositiveButton("OK", null).show(); return; }
+    void aiResult(final int count, String conf, boolean doubt, String reason) {
+        final int dn = aiDenom;
+        if (doubt) {
+            new AlertDialog.Builder(this).setTitle("AI is not sure")
+                    .setMessage("AI count: " + count + " x " + DENOMS[dn] + "  (confidence: " + conf + ")\n\n" + reason
+                            + "\n\nThis result is not reliable. Discard it and take another photo?")
+                    .setCancelable(false)
+                    .setPositiveButton("Retake photo", (d, w) -> { aiShots.clear(); aiSource(aiLastSrc); })
+                    .setNeutralButton("Add another side", (d, w) -> aiPickSource())
+                    .setNegativeButton("Discard", (d, w) -> aiShots.clear()).show();
+            return;
+        }
         beep(true);
-        new AlertDialog.Builder(this).setTitle("AI found " + n + " notes = " + money.format(t))
-                .setMessage(sb.toString().trim() + "\n\n" + aiRemark + "\n\nCheck against the photo - AI can miscount stacked notes. You can correct with + / -.")
-                .setPositiveButton("Add to counter", (d, w) -> { for (int i = 0; i < counts.length; i++) counts[i] += found[i]; refresh(); })
-                .setNeutralButton("Replace counter", (d, w) -> { for (int i = 0; i < counts.length; i++) counts[i] = found[i]; refresh(); })
-                .setNegativeButton("Discard", null).show();
+        new AlertDialog.Builder(this).setTitle("AI counted " + count + " x " + DENOMS[dn] + " = " + money.format((long) count * DENOMS[dn]))
+                .setMessage("Confidence: " + conf + (reason.isEmpty() ? "" : "\n" + reason) + "\n\nOK adds " + count + " to the " + DENOMS[dn] + " count on the home page.")
+                .setCancelable(false)
+                .setPositiveButton("OK (add " + count + ")", (d, w) -> { counts[dn] += count; aiShots.clear(); refresh(); })
+                .setNeutralButton("Set count = " + count, (d, w) -> { counts[dn] = count; aiShots.clear(); refresh(); })
+                .setNegativeButton("Discard", (d, w) -> aiShots.clear()).show();
     }
 }
