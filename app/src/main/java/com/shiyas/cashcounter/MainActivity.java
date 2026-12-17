@@ -151,6 +151,7 @@ public class MainActivity extends Activity {
         Button d = btn(String.valueOf(DENOMS[i]), Color.parseColor("#16a34a"), 24);
         r.addView(d, new LinearLayout.LayoutParams(dp(104), dp(60)));
         d.setOnClickListener(v -> { counts[i]++; refresh(); buzz(); });
+        d.setOnLongClickListener(v -> { addQty(i); return true; });
 
         Button minus = btn("-", Color.parseColor("#64748b"), 22);
         LinearLayout.LayoutParams mp = new LinearLayout.LayoutParams(dp(44), dp(44));
@@ -197,6 +198,24 @@ public class MainActivity extends Activity {
         try { Vibrator vb = (Vibrator) getSystemService(VIBRATOR_SERVICE); if (vb != null) vb.vibrate(15); } catch (Exception ignored) { }
     }
 
+    // Long-press a note: add many at once without counting (e.g. someone hands over 10 x 500). Negative = take out.
+    void addQty(final int i) {
+        final EditText e = new EditText(this);
+        e.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_SIGNED);
+        e.setHint("e.g. 10   (use -5 to remove 5)");
+        new AlertDialog.Builder(this).setTitle("Add quantity of " + DENOMS[i])
+                .setMessage("Now " + counts[i] + " x " + DENOMS[i])
+                .setView(e)
+                .setPositiveButton("Add", (d, w) -> {
+                    try {
+                        int q = Integer.parseInt(e.getText().toString().trim());
+                        counts[i] = Math.max(0, counts[i] + q);
+                        refresh(); beep(q >= 0);
+                    } catch (Exception ex) { /* empty or invalid: ignore */ }
+                }).setNegativeButton("Cancel", null).show();
+        e.requestFocus();
+    }
+
     void typeCount(final int i) {
         final EditText e = new EditText(this);
         e.setInputType(InputType.TYPE_CLASS_NUMBER);
@@ -217,7 +236,7 @@ public class MainActivity extends Activity {
             subViews[i].setText(counts[i] == 0 ? "" : money.format((long) DENOMS[i] * counts[i]));
         }
         totalView.setText(money.format(total()));
-        piecesView.setText(pieces() + " notes / coins");
+        piecesView.setText(pieces() + " notes / coins   |   long-press a note to add a quantity");
         storeCurrent();
     }
 
