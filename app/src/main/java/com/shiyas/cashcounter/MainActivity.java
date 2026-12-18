@@ -219,7 +219,17 @@ public class MainActivity extends Activity {
     void beep(boolean up) {
         try {
             if (tone == null) tone = new ToneGenerator(AudioManager.STREAM_MUSIC, 90);
+            tone.stopTone();      // cancel any tone still sounding, so two quick beeps never overlap into a "double beep"
             tone.startTone(up ? ToneGenerator.TONE_PROP_BEEP : ToneGenerator.TONE_PROP_NACK, up ? 90 : 150);
+        } catch (Exception ignored) { }
+    }
+
+    /** One long, clearly-single beep for a camera-counted note (the short beep() tone was easy to mistake for two). */
+    void beepLong() {
+        try {
+            if (tone == null) tone = new ToneGenerator(AudioManager.STREAM_MUSIC, 95);
+            tone.stopTone();
+            tone.startTone(ToneGenerator.TONE_PROP_BEEP2, 260);
         } catch (Exception ignored) { }
     }
 
@@ -229,7 +239,7 @@ public class MainActivity extends Activity {
     }
 
     void buzz() {
-        beep(true);
+        beepLong();
         try { Vibrator vb = (Vibrator) getSystemService(VIBRATOR_SERVICE); if (vb != null) vb.vibrate(15); } catch (Exception ignored) { }
     }
 
@@ -370,7 +380,11 @@ public class MainActivity extends Activity {
 
     // ---------- Camera counting: every time darkness comes in front of the camera, count 1 ----------
     Camera camera; Dialog camDlg; TextView camInfo; int camSel = 4;
+    SurfaceTexture camHeldSurface;                 // kept so the preview can restart after a pause without losing the dialog
+    boolean camWasRunningBeforePause;
     boolean camDark = false; float camBase = -1, camSens = 0.55f; int camFrames = 0;
+    long camLastCountAt = 0;
+    static final long CAM_COOLDOWN_MS = 180;   // minimum gap between two counts, so one fast-passing note is not counted twice
     Button[] camBtns; boolean torch = true, camFront = false; Button torchBtn;
 
     void openCamera() {
@@ -400,7 +414,7 @@ public class MainActivity extends Activity {
         box.setOrientation(LinearLayout.VERTICAL);
         box.setBackgroundColor(Color.BLACK);
 
-        TextureView tv = new TextureView(this);
+        final TextureView tv = new TextureView(this);
         box.addView(tv, new LinearLayout.LayoutParams(-1, 0, 1f));
 
         camInfo = new TextView(this);
@@ -459,9 +473,9 @@ public class MainActivity extends Activity {
         camDlg.setContentView(box);
         camDlg.setOnDismissListener(d -> stopCamera());
         tv.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
-            public void onSurfaceTextureAvailable(SurfaceTexture st, int w, int h) { startCamera(st); }
+            public void onSurfaceTextureAvailable(SurfaceTexture st, int w, int h) { camHeldSurface = st; startCamera(st); }
             public void onSurfaceTextureSizeChanged(SurfaceTexture st, int w, int h) { }
-            public boolean onSurfaceTextureDestroyed(SurfaceTexture st) { stopCamera(); return true; }
+            public boolean onSurfaceTextureDestroyed(SurfaceTexture st) { camHeldSurface = null; stopCamera(); return true; }
             public void onSurfaceTextureUpdated(SurfaceTexture st) { }
         });
         camDlg.show();
@@ -530,6 +544,24 @@ public class MainActivity extends Activity {
         camera = null;
     }
 
+    // Android stops delivering preview frames (and some phones revoke the camera outright) once the
+    // app goes to the background - a notification shade pull or switching app included - so release the
+    // camera here and reopen it on return, instead of leaving a frozen/black preview the user cannot count from.
+    @Override protected void onPause() {
+        super.onPause();
+        camWasRunningBeforePause = camera != null;
+        stopCamera();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        if (camWasRunningBeforePause && camDlg != null && camDlg.isShowing() && camHeldSurface != null) {
+            camDark = false; camBase = -1; camFrames = 0;
+            startCamera(camHeldSurface);
+        }
+        camWasRunningBeforePause = false;
+    }
+
     // Brightness of the frame; light -> dark = one note passed
     void onFrame(byte[] y, int n) {
         if (y == null || y.length < n) return;
@@ -538,9 +570,10 @@ public class MainActivity extends Activity {
         float luma = sum / (float) Math.max(1, c);
         camFrames++;
         if (camBase < 0) camBase = luma;
+        long now = System.currentTimeMillis();
         if (!camDark) {
-            if (camFrames > 12 && luma < camBase * camSens) {
-                camDark = true; counts[camSel]++; refresh(); buzz(); updateCamInfo();
+            if (camFrames > 12 && luma < camBase * camSens && now - camLastCountAt > CAM_COOLDOWN_MS) {
+                camDark = true; camLastCountAt = now; counts[camSel]++; refresh(); buzz(); updateCamInfo();
             } else if (luma > camBase * 0.8f) {
                 camBase = camBase * 0.95f + luma * 0.05f;   // follow slow lighting changes
             }
