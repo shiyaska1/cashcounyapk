@@ -88,7 +88,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onCreate(Bundle s) {
         super.onCreate(s);
-        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);   // never stop the phone from locking normally
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);   // keep the screen on while counting; it locked mid-count otherwise
         sp = getSharedPreferences("cash", MODE_PRIVATE);
         loadCurrent();
 
@@ -480,7 +480,7 @@ public class MainActivity extends Activity {
             public void onSurfaceTextureUpdated(SurfaceTexture st) { }
         });
         camDlg.show();
-        if (camDlg.getWindow() != null) camDlg.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (camDlg.getWindow() != null) camDlg.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         updateCamInfo();
     }
 
