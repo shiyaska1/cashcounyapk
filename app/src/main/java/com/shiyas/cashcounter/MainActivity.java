@@ -8,7 +8,11 @@ import android.content.ClipData;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
 import android.graphics.Matrix;
+import android.graphics.Paint;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffXfermode;
 import android.media.ExifInterface;
 import android.net.Uri;
 import android.util.Base64;
@@ -400,8 +404,8 @@ public class MainActivity extends Activity {
     Camera camera; Dialog camDlg; TextView camInfo; int camSel = 4;
     SurfaceTexture camHeldSurface;                 // kept so the preview can restart after a pause without losing the dialog
     boolean camWasRunningBeforePause;
-    boolean camDark = false; float camBase = -1, camSens = 0.55f; int camFrames = 0;
-    boolean camRowSample = true;   // true = sample a buffer row for the center line, false = a buffer column (see startCamera)
+    static final int CIRCLE_DP = 110;   // on-screen diameter of the visible circle (and the masked hole)
+    boolean camDark = false; float camSens = 0.55f; int camFrames = 0;
     long camLastCountAt = 0;
     static final long CAM_COOLDOWN_MS = 90;   // minimum gap between two counts - short enough for a fast hand-to-hand riffle, still long enough that one note is not counted twice
     Button[] camBtns; boolean torch = true, camFront = false; Button torchBtn;
@@ -424,7 +428,7 @@ public class MainActivity extends Activity {
         if (camInfo == null) return;
         if (camManual) updateTapTop();
         camInfo.setText("Counting " + DENOMS[camSel] + "   x " + counts[camSel] + "\nTotal " + money.format(total())
-                + (camManual ? "" : camDark ? "\n\u25CF DARK" : "\n\u25CB light"));
+                + (camManual ? "" : camDark ? "\n\u25CF counted" : "\n\u25CB ready"));
         if (camBtns != null) for (int i = 0; i < camBtns.length; i++)
             camBtns[i].setBackground(bg(Color.parseColor(i == camSel ? "#16a34a" : "#475569"), 10));
     }
@@ -434,7 +438,7 @@ public class MainActivity extends Activity {
     /** Counting screen. manual = same screen, but one big tap button fills the camera area and every touch counts 1. */
     void showCounter(final boolean manual) {
         camManual = manual;
-        camDark = false; camBase = -1; camFrames = 0;
+        camDark = false; camPrevPatch = null; camFrames = 0;
         camDlg = new Dialog(this, android.R.style.Theme_Material_Light_NoActionBar_Fullscreen);
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
@@ -447,10 +451,10 @@ public class MainActivity extends Activity {
         } else {
             FrameLayout fl = new FrameLayout(this);
             fl.addView(tv, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-            View line = new View(this);
-            line.setBackgroundColor(Color.parseColor("#CCFFEB3B"));
-            FrameLayout.LayoutParams llp = new FrameLayout.LayoutParams(dp(3), FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER_HORIZONTAL);
-            fl.addView(line, llp);
+            // Dark everywhere except a circular hole in the middle, so only the circle area shows the
+            // camera - notes are moved through that visible hole; the rest of the shot is just masked off.
+            MaskView mask = new MaskView(this, dp(CIRCLE_DP / 2));
+            fl.addView(mask, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
             camArea = fl;
         }
         box.addView(camArea, new LinearLayout.LayoutParams(-1, 0, 1f));
@@ -462,7 +466,7 @@ public class MainActivity extends Activity {
 
         TextView hint = new TextView(this);
         hint.setText(manual ? "Pick the note value, then touch anywhere on the big button. Each touch = 1. Double beep + red = not counted."
-                : "Pick the note value. Hold the phone so the front camera faces the gap between your two hands, with the yellow line over that gap. Flick each note left to right across the line - each crossing counts as 1.");
+                : "Pick the note value. Everything outside the yellow circle is masked dark - only the circle shows the camera. Hold the phone so that circle sits over the gap between your two hands, and flick each note left to right through it. Overall light/dark does not matter now - only something moving through the circle counts.");
         hint.setTextColor(Color.parseColor("#cbd5e1")); hint.setTextSize(12); hint.setGravity(Gravity.CENTER);
         hint.setPadding(dp(12), 0, dp(12), dp(6));
         box.addView(hint, new LinearLayout.LayoutParams(-1, -2));
@@ -490,11 +494,11 @@ public class MainActivity extends Activity {
         SeekBar sb = new SeekBar(this); sb.setMax(100); sb.setProgress(65);
         sr.addView(sb, new LinearLayout.LayoutParams(0, -2, 1f));
         box.addView(manual ? delayRow() : sr, new LinearLayout.LayoutParams(-1, -2));
-        // right = more sensitive; the low end (0.12 at v=100) catches the brief, partial dip of a note
-        // riffled hand-to-hand very fast, not just a full light->dark->light block.
-        if (!manual) camSens = 0.78f - 65 * 0.0066f;
+        // 0..1 motion-sensitivity fraction - right = more sensitive, catches a briefer/lighter pass
+        // through the circle (used as a diff threshold in onFrame, not a brightness ratio anymore).
+        if (!manual) camSens = 65 / 100f;
         sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            public void onProgressChanged(SeekBar b, int v, boolean u) { camSens = 0.78f - v * 0.0066f; }
+            public void onProgressChanged(SeekBar b, int v, boolean u) { camSens = v / 100f; }
             public void onStartTrackingTouch(SeekBar b) { }
             public void onStopTrackingTouch(SeekBar b) { }
         });
@@ -653,10 +657,6 @@ public class MainActivity extends Activity {
             applyTorch();
             int rot = camFront ? (360 - ci.orientation) % 360 : 90;
             camera.setDisplayOrientation(rot);
-            // A 90/270 rotation swaps axes: the screen's vertical center line (the yellow line) then
-            // runs along a single FIXED ROW of the raw buffer, spanning its full width. A 0/180
-            // rotation keeps axes as-is, so the same screen line is a fixed COLUMN spanning full height.
-            camRowSample = (rot == 90 || rot == 270);
             final int w = pr.getPreviewSize().width, h = pr.getPreviewSize().height;
             camera.setPreviewTexture(st);
             camera.setPreviewCallback((data, c) -> onFrame(data, w, h));
@@ -678,7 +678,7 @@ public class MainActivity extends Activity {
                 lp.screenBrightness = torch ? 1f : WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
                 camDlg.getWindow().setAttributes(lp);
             }
-            camBase = -1; camFrames = 0;
+            camPrevPatch = null; camFrames = 0;
             return;
         }
         if (torchBtn != null) {
@@ -691,7 +691,7 @@ public class MainActivity extends Activity {
             if (pr.getSupportedFlashModes() == null) { Toast.makeText(this, "No flash on this camera", Toast.LENGTH_SHORT).show(); return; }
             pr.setFlashMode(torch ? Camera.Parameters.FLASH_MODE_TORCH : Camera.Parameters.FLASH_MODE_OFF);
             camera.setParameters(pr);
-            camBase = -1; camFrames = 0;   // light level changed: measure the baseline again
+            camPrevPatch = null; camFrames = 0;   // light level changed: restart the frame-diff baseline
         } catch (Exception ignored) { }
     }
 
@@ -712,37 +712,77 @@ public class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         if (camWasRunningBeforePause && camDlg != null && camDlg.isShowing() && camHeldSurface != null) {
-            camDark = false; camBase = -1; camFrames = 0;
+            camDark = false; camPrevPatch = null; camFrames = 0;
             startCamera(camHeldSurface);
         }
         camWasRunningBeforePause = false;
     }
 
-    // Brightness along the buffer strip that corresponds to the on-screen yellow center line only
-    // (not the whole frame) - light -> dark on that line = one note crossed it.
+    static final int PATCH_HALF = 36;   // buffer-pixel half-size of the square sampled at the circle's center
+    byte[] camPrevPatch;                // previous frame's patch, for a frame-to-frame motion difference
+
+    // Motion only, inside the small square at the buffer's center (which the screen's circular hole
+    // sits over, regardless of camera rotation - the center stays the center under any rotation).
+    // Overall light/dark is irrelevant now: a note moving through that circle shows up as a spike in
+    // how much THIS frame's patch differs from the LAST frame's patch, even under steady lighting.
     void onFrame(byte[] y, int w, int h) {
         int n = w * h;
         if (y == null || y.length < n) return;
-        long sum = 0; int c = 0;
-        if (camRowSample) {
-            int base = (h / 2) * w;
-            for (int i = 0; i < w; i++) { sum += (y[base + i] & 0xff); c++; }
-        } else {
-            int col = w / 2;
-            for (int i = 0; i < h; i++) { sum += (y[i * w + col] & 0xff); c++; }
+        int cx = w / 2, cy = h / 2;
+        int half = Math.min(PATCH_HALF, Math.min(cx, cy) - 1);
+        if (half < 4) return;
+        int side = half * 2;
+        int count = side * side;
+        boolean fresh = (camPrevPatch == null || camPrevPatch.length != count);
+        if (fresh) camPrevPatch = new byte[count];
+        long diffSum = 0;
+        int idx = 0;
+        for (int ry = cy - half; ry < cy + half; ry++) {
+            int base = ry * w + (cx - half);
+            for (int rx = 0; rx < side; rx++) {
+                int cur = y[base + rx] & 0xff;
+                diffSum += Math.abs(cur - (camPrevPatch[idx] & 0xff));
+                camPrevPatch[idx] = (byte) cur;
+                idx++;
+            }
         }
-        float luma = sum / (float) Math.max(1, c);
         camFrames++;
-        if (camBase < 0) camBase = luma;
+        if (fresh) return;   // nothing to diff against on the very first sampled frame
+        float diffAvg = diffSum / (float) count;
+        // camSens is a 0..1 sensitivity fraction (right on the slider = higher = more sensitive);
+        // map it to a per-pixel diff threshold - low enough to catch a fast, brief pass, high enough
+        // that ordinary sensor noise (steady scene, nothing moving) never crosses it.
+        float onThresh = 22f - camSens * 18f;
         long now = System.currentTimeMillis();
         if (!camDark) {
-            if (camFrames > 12 && luma < camBase * camSens && now - camLastCountAt > CAM_COOLDOWN_MS) {
+            if (camFrames > 3 && diffAvg > onThresh && now - camLastCountAt > CAM_COOLDOWN_MS) {
                 camDark = true; camLastCountAt = now; counts[camSel]++; refresh(); buzz(); updateCamInfo();
-            } else if (luma > camBase * 0.8f) {
-                camBase = camBase * 0.95f + luma * 0.05f;   // follow slow lighting changes
             }
-        } else if (luma > camBase * Math.min(0.95f, camSens + 0.2f)) {
-            camDark = false; updateCamInfo();
+        } else if (diffAvg < onThresh * 0.5f) {
+            camDark = false; updateCamInfo();   // settled back down - ready to count the next pass
+        }
+    }
+
+    /** Darkens the whole camera preview except a circular hole in the middle, so only that circle
+     *  shows the live feed - notes are moved through the hole, the rest of the shot is just masked off. */
+    static class MaskView extends View {
+        private final Paint clear = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final float radius;
+        MaskView(android.content.Context c, float radiusPx) {
+            super(c);
+            radius = radiusPx;
+            setLayerType(LAYER_TYPE_SOFTWARE, null);   // PorterDuff.CLEAR needs a software layer to punch a real hole
+            clear.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.CLEAR));
+            ring.setStyle(Paint.Style.STROKE);
+            ring.setStrokeWidth(radiusPx * 0.05f);
+            ring.setColor(Color.parseColor("#FFEB3B"));
+        }
+        @Override protected void onDraw(Canvas canvas) {
+            canvas.drawColor(0xDD000000);
+            float cx = getWidth() / 2f, cy = getHeight() / 2f;
+            canvas.drawCircle(cx, cy, radius, clear);
+            canvas.drawCircle(cx, cy, radius, ring);
         }
     }
 
