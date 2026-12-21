@@ -402,7 +402,7 @@ public class MainActivity extends Activity {
     boolean camWasRunningBeforePause;
     boolean camDark = false; float camBase = -1, camSens = 0.55f; int camFrames = 0;
     long camLastCountAt = 0;
-    static final long CAM_COOLDOWN_MS = 180;   // minimum gap between two counts, so one fast-passing note is not counted twice
+    static final long CAM_COOLDOWN_MS = 90;   // minimum gap between two counts - short enough for a fast hand-to-hand riffle, still long enough that one note is not counted twice
     Button[] camBtns; boolean torch = true, camFront = false; Button torchBtn;
 
     boolean camManual = false;                     // true = Manual Count screen (big tap area, no camera)
@@ -449,7 +449,7 @@ public class MainActivity extends Activity {
 
         TextView hint = new TextView(this);
         hint.setText(manual ? "Pick the note value, then touch anywhere on the big button. Each touch = 1. Double beep + red = not counted."
-                : "Pick the note value, hold the phone so the notes pass in front of the camera. Each dark pass = 1.");
+                : "Pick the note value. Hold the phone so the front camera faces the gap between your two hands, then flick each note from your left hand to your right hand in front of the lens - each pass darkens the camera for an instant and counts as 1.");
         hint.setTextColor(Color.parseColor("#cbd5e1")); hint.setTextSize(12); hint.setGravity(Gravity.CENTER);
         hint.setPadding(dp(12), 0, dp(12), dp(6));
         box.addView(hint, new LinearLayout.LayoutParams(-1, -2));
@@ -474,11 +474,14 @@ public class MainActivity extends Activity {
         sr.setGravity(Gravity.CENTER_VERTICAL); sr.setPadding(dp(12), dp(6), dp(12), dp(2));
         TextView sl = new TextView(this); sl.setText("Sensitivity"); sl.setTextColor(Color.WHITE);
         sr.addView(sl);
-        SeekBar sb = new SeekBar(this); sb.setMax(100); sb.setProgress(50);
+        SeekBar sb = new SeekBar(this); sb.setMax(100); sb.setProgress(65);
         sr.addView(sb, new LinearLayout.LayoutParams(0, -2, 1f));
         box.addView(manual ? delayRow() : sr, new LinearLayout.LayoutParams(-1, -2));
+        // right = more sensitive; the low end (0.12 at v=100) catches the brief, partial dip of a note
+        // riffled hand-to-hand very fast, not just a full light->dark->light block.
+        if (!manual) camSens = 0.78f - 65 * 0.0066f;
         sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            public void onProgressChanged(SeekBar b, int v, boolean u) { camSens = 0.75f - v * 0.005f; } // right = more sensitive
+            public void onProgressChanged(SeekBar b, int v, boolean u) { camSens = 0.78f - v * 0.0066f; }
             public void onStartTrackingTouch(SeekBar b) { }
             public void onStopTrackingTouch(SeekBar b) { }
         });
@@ -624,7 +627,15 @@ public class MainActivity extends Activity {
             for (Camera.Size z : pr.getSupportedPreviewSizes())
                 if (best == null || Math.abs(z.width * z.height - 640 * 480) < Math.abs(best.width * best.height - 640 * 480)) best = z;
             if (best != null) pr.setPreviewSize(best.width, best.height);
-            try { pr.setPreviewFpsRange(30000, 30000); } catch (Exception ignored) { }
+            // the fastest fps range this camera supports, so a very brief note-block is not missed
+            // between samples - a hand-to-hand riffle can pass faster than one frame at 30fps.
+            try {
+                int[] fastest = null;
+                for (int[] r : pr.getSupportedPreviewFpsRange())
+                    if (fastest == null || r[1] > fastest[1]) fastest = r;
+                if (fastest != null) pr.setPreviewFpsRange(fastest[0], fastest[1]);
+                else pr.setPreviewFpsRange(30000, 30000);
+            } catch (Exception ignored) { }
             camera.setParameters(pr);
             applyTorch();
             camera.setDisplayOrientation(camFront ? (360 - ci.orientation) % 360 : 90);
