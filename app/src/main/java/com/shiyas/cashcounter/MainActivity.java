@@ -401,6 +401,7 @@ public class MainActivity extends Activity {
     SurfaceTexture camHeldSurface;                 // kept so the preview can restart after a pause without losing the dialog
     boolean camWasRunningBeforePause;
     boolean camDark = false; float camBase = -1, camSens = 0.55f; int camFrames = 0;
+    boolean camRowSample = true;   // true = sample a buffer row for the center line, false = a buffer column (see startCamera)
     long camLastCountAt = 0;
     static final long CAM_COOLDOWN_MS = 90;   // minimum gap between two counts - short enough for a fast hand-to-hand riffle, still long enough that one note is not counted twice
     Button[] camBtns; boolean torch = true, camFront = false; Button torchBtn;
@@ -440,7 +441,19 @@ public class MainActivity extends Activity {
         box.setBackgroundColor(Color.BLACK);
 
         final TextureView tv = manual ? null : new TextureView(this);
-        box.addView(manual ? tapArea() : tv, new LinearLayout.LayoutParams(-1, 0, 1f));
+        View camArea;
+        if (manual) {
+            camArea = tapArea();
+        } else {
+            FrameLayout fl = new FrameLayout(this);
+            fl.addView(tv, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+            View line = new View(this);
+            line.setBackgroundColor(Color.parseColor("#CCFFEB3B"));
+            FrameLayout.LayoutParams llp = new FrameLayout.LayoutParams(dp(3), FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER_HORIZONTAL);
+            fl.addView(line, llp);
+            camArea = fl;
+        }
+        box.addView(camArea, new LinearLayout.LayoutParams(-1, 0, 1f));
 
         camInfo = new TextView(this);
         camInfo.setTextColor(Color.WHITE); camInfo.setTextSize(20); camInfo.setGravity(Gravity.CENTER);
@@ -449,7 +462,7 @@ public class MainActivity extends Activity {
 
         TextView hint = new TextView(this);
         hint.setText(manual ? "Pick the note value, then touch anywhere on the big button. Each touch = 1. Double beep + red = not counted."
-                : "Pick the note value. Hold the phone so the front camera faces the gap between your two hands, then flick each note from your left hand to your right hand in front of the lens - each pass darkens the camera for an instant and counts as 1.");
+                : "Pick the note value. Hold the phone so the front camera faces the gap between your two hands, with the yellow line over that gap. Flick each note left to right across the line - each crossing counts as 1.");
         hint.setTextColor(Color.parseColor("#cbd5e1")); hint.setTextSize(12); hint.setGravity(Gravity.CENTER);
         hint.setPadding(dp(12), 0, dp(12), dp(6));
         box.addView(hint, new LinearLayout.LayoutParams(-1, -2));
@@ -638,10 +651,15 @@ public class MainActivity extends Activity {
             } catch (Exception ignored) { }
             camera.setParameters(pr);
             applyTorch();
-            camera.setDisplayOrientation(camFront ? (360 - ci.orientation) % 360 : 90);
+            int rot = camFront ? (360 - ci.orientation) % 360 : 90;
+            camera.setDisplayOrientation(rot);
+            // A 90/270 rotation swaps axes: the screen's vertical center line (the yellow line) then
+            // runs along a single FIXED ROW of the raw buffer, spanning its full width. A 0/180
+            // rotation keeps axes as-is, so the same screen line is a fixed COLUMN spanning full height.
+            camRowSample = (rot == 90 || rot == 270);
             final int w = pr.getPreviewSize().width, h = pr.getPreviewSize().height;
             camera.setPreviewTexture(st);
-            camera.setPreviewCallback((data, c) -> onFrame(data, w * h));
+            camera.setPreviewCallback((data, c) -> onFrame(data, w, h));
             camera.startPreview();
         } catch (Exception e) {
             Toast.makeText(this, "Camera could not start: " + e.getMessage(), Toast.LENGTH_LONG).show();
@@ -700,11 +718,19 @@ public class MainActivity extends Activity {
         camWasRunningBeforePause = false;
     }
 
-    // Brightness of the frame; light -> dark = one note passed
-    void onFrame(byte[] y, int n) {
+    // Brightness along the buffer strip that corresponds to the on-screen yellow center line only
+    // (not the whole frame) - light -> dark on that line = one note crossed it.
+    void onFrame(byte[] y, int w, int h) {
+        int n = w * h;
         if (y == null || y.length < n) return;
         long sum = 0; int c = 0;
-        for (int i = 0; i < n; i += 11) { sum += (y[i] & 0xff); c++; }
+        if (camRowSample) {
+            int base = (h / 2) * w;
+            for (int i = 0; i < w; i++) { sum += (y[base + i] & 0xff); c++; }
+        } else {
+            int col = w / 2;
+            for (int i = 0; i < h; i++) { sum += (y[i * w + col] & 0xff); c++; }
+        }
         float luma = sum / (float) Math.max(1, c);
         camFrames++;
         if (camBase < 0) camBase = luma;
