@@ -98,6 +98,7 @@ public class MainActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);   // keep the screen on while counting; it locked mid-count otherwise
         sp = getSharedPreferences("cash", MODE_PRIVATE);
         loadCurrent();
+        camSwapLR = sp.getBoolean("camSwapLR", false);
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -406,6 +407,9 @@ public class MainActivity extends Activity {
     boolean camWasRunningBeforePause;
     static final int CIRCLE_DP = 110;   // on-screen diameter of the visible circle (and the masked hole)
     boolean camDark = false; float camSens = 0.55f; int camFrames = 0;
+    boolean camRowSample = true;   // true = left/right on screen is the buffer's row direction, false = its column direction (depends on rotation; see startCamera)
+    boolean camSwapLR;              // user-correctable, in case the rotation guess above has left/right backwards on this phone
+    boolean leftArmed, rightArmed; long leftArmedAt, rightArmedAt;   // which half of the circle has seen motion, and when - decides the direction
     long camLastCountAt = 0;
     static final long CAM_COOLDOWN_MS = 90;   // minimum gap between two counts - short enough for a fast hand-to-hand riffle, still long enough that one note is not counted twice
     Button[] camBtns; boolean torch = true, camFront = false; Button torchBtn;
@@ -438,7 +442,7 @@ public class MainActivity extends Activity {
     /** Counting screen. manual = same screen, but one big tap button fills the camera area and every touch counts 1. */
     void showCounter(final boolean manual) {
         camManual = manual;
-        camDark = false; camPrevPatch = null; camFrames = 0;
+        resetMotionState();
         camDlg = new Dialog(this, android.R.style.Theme_Material_Light_NoActionBar_Fullscreen);
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
@@ -466,7 +470,7 @@ public class MainActivity extends Activity {
 
         TextView hint = new TextView(this);
         hint.setText(manual ? "Pick the note value, then touch anywhere on the big button. Each touch = 1. Double beep + red = not counted."
-                : "Pick the note value. Everything outside the yellow circle is masked dark - only the circle shows the camera. Hold the phone so that circle sits over the gap between your two hands, and flick each note left to right through it. Overall light/dark does not matter now - only something moving through the circle counts.");
+                : "Pick the note value. Everything outside the yellow circle is masked dark - only the circle shows the camera. Hold the phone so that circle sits over the gap between your two hands, and flick each note left to right through it. Only a left-to-right pass counts - right-to-left or anything else does not. Tap Reset if something is left sitting in the circle; tap Flip L/R if it counts the wrong direction.");
         hint.setTextColor(Color.parseColor("#cbd5e1")); hint.setTextSize(12); hint.setGravity(Gravity.CENTER);
         hint.setPadding(dp(12), 0, dp(12), dp(6));
         box.addView(hint, new LinearLayout.LayoutParams(-1, -2));
@@ -516,6 +520,28 @@ public class MainActivity extends Activity {
         minus.setOnClickListener(v -> { if (counts[camSel] > 0) { counts[camSel]--; if (manual && taps[camSel] > 0) taps[camSel]--; refresh(); updateCamInfo(); beep(false); } });
         done.setOnClickListener(v -> camDlg.dismiss());
         if (!manual) torchBtn.setOnClickListener(v -> { torch = !torch; applyTorch(); });
+
+        if (!manual) {
+            LinearLayout rr = new LinearLayout(this);
+            rr.setPadding(dp(8), 0, dp(8), dp(6));
+            Button resetBtn = btn("Reset", Color.parseColor("#0ea5e9"), 15);
+            Button flipBtn = btn("Flip L/R", Color.parseColor("#64748b"), 15);
+            LinearLayout.LayoutParams rl = new LinearLayout.LayoutParams(0, dp(44), 1f);
+            rl.setMargins(dp(4), 0, dp(4), 0);
+            rr.addView(resetBtn, rl); rr.addView(flipBtn, rl);
+            box.addView(rr, new LinearLayout.LayoutParams(-1, -2));
+            // Clears any stuck left/right half-crossing and the motion baseline - tap this if the
+            // circle has had something sitting in it, or right after the camera opens.
+            resetBtn.setOnClickListener(v -> { resetMotionState(); Toast.makeText(this, "Reset", Toast.LENGTH_SHORT).show(); });
+            // The left/right guess is based on the camera's rotation and may come out backwards on
+            // some phones - this flips it without needing a new app build.
+            flipBtn.setOnClickListener(v -> {
+                camSwapLR = !camSwapLR;
+                sp.edit().putBoolean("camSwapLR", camSwapLR).apply();
+                resetMotionState();
+                Toast.makeText(this, camSwapLR ? "Direction flipped" : "Direction normal", Toast.LENGTH_SHORT).show();
+            });
+        }
 
         camDlg.setContentView(box);
         camDlg.setOnDismissListener(d -> stopCamera());
@@ -657,6 +683,10 @@ public class MainActivity extends Activity {
             applyTorch();
             int rot = camFront ? (360 - ci.orientation) % 360 : 90;
             camera.setDisplayOrientation(rot);
+            // A 90/270 rotation swaps axes, so screen left-right becomes the buffer's row direction;
+            // a 0/180 rotation keeps them aligned, so it stays the buffer's column direction. The
+            // Flip L/R button corrects the sign if this guess runs backwards on a given phone/camera.
+            camRowSample = (rot == 90 || rot == 270);
             final int w = pr.getPreviewSize().width, h = pr.getPreviewSize().height;
             camera.setPreviewTexture(st);
             camera.setPreviewCallback((data, c) -> onFrame(data, w, h));
@@ -678,7 +708,7 @@ public class MainActivity extends Activity {
                 lp.screenBrightness = torch ? 1f : WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
                 camDlg.getWindow().setAttributes(lp);
             }
-            camPrevPatch = null; camFrames = 0;
+            resetMotionState();
             return;
         }
         if (torchBtn != null) {
@@ -691,7 +721,7 @@ public class MainActivity extends Activity {
             if (pr.getSupportedFlashModes() == null) { Toast.makeText(this, "No flash on this camera", Toast.LENGTH_SHORT).show(); return; }
             pr.setFlashMode(torch ? Camera.Parameters.FLASH_MODE_TORCH : Camera.Parameters.FLASH_MODE_OFF);
             camera.setParameters(pr);
-            camPrevPatch = null; camFrames = 0;   // light level changed: restart the frame-diff baseline
+            resetMotionState();   // light level changed: restart the frame-diff baseline
         } catch (Exception ignored) { }
     }
 
@@ -712,7 +742,7 @@ public class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         if (camWasRunningBeforePause && camDlg != null && camDlg.isShowing() && camHeldSurface != null) {
-            camDark = false; camPrevPatch = null; camFrames = 0;
+            resetMotionState();
             startCamera(camHeldSurface);
         }
         camWasRunningBeforePause = false;
@@ -721,10 +751,19 @@ public class MainActivity extends Activity {
     static final int PATCH_HALF = 36;   // buffer-pixel half-size of the square sampled at the circle's center
     byte[] camPrevPatch;                // previous frame's patch, for a frame-to-frame motion difference
 
+    /** Clears the motion baseline and any in-progress left/right pairing - used on open/resume/torch
+     *  change (so a lighting jump or a fresh start is never mistaken for a count) and by the Reset button. */
+    void resetMotionState() {
+        camPrevPatch = null; camFrames = 0; camDark = false;
+        leftArmed = false; rightArmed = false;
+        updateCamInfo();
+    }
+
     // Motion only, inside the small square at the buffer's center (which the screen's circular hole
-    // sits over, regardless of camera rotation - the center stays the center under any rotation).
-    // Overall light/dark is irrelevant now: a note moving through that circle shows up as a spike in
-    // how much THIS frame's patch differs from the LAST frame's patch, even under steady lighting.
+    // sits over, regardless of camera rotation - the center stays the center under any rotation), split
+    // into a screen-left half and a screen-right half. Overall light/dark is irrelevant: a note moving
+    // through shows up as a spike in how much THIS frame's half differs from the LAST frame's same half.
+    // Only a LEFT spike followed by a RIGHT spike counts - right-to-left, or any other motion, does not.
     void onFrame(byte[] y, int w, int h) {
         int n = w * h;
         if (y == null || y.length < n) return;
@@ -732,35 +771,49 @@ public class MainActivity extends Activity {
         int half = Math.min(PATCH_HALF, Math.min(cx, cy) - 1);
         if (half < 4) return;
         int side = half * 2;
-        int count = side * side;
-        boolean fresh = (camPrevPatch == null || camPrevPatch.length != count);
-        if (fresh) camPrevPatch = new byte[count];
-        long diffSum = 0;
+        boolean fresh = (camPrevPatch == null || camPrevPatch.length != side * side);
+        if (fresh) camPrevPatch = new byte[side * side];
+        long diffSumA = 0, diffSumB = 0; int countA = 0, countB = 0;
         int idx = 0;
         for (int ry = cy - half; ry < cy + half; ry++) {
             int base = ry * w + (cx - half);
+            boolean rowIsA = ry < cy;
             for (int rx = 0; rx < side; rx++) {
+                boolean isA = camRowSample ? rowIsA : (rx < half);
                 int cur = y[base + rx] & 0xff;
-                diffSum += Math.abs(cur - (camPrevPatch[idx] & 0xff));
+                int d = Math.abs(cur - (camPrevPatch[idx] & 0xff));
+                if (isA) { diffSumA += d; countA++; } else { diffSumB += d; countB++; }
                 camPrevPatch[idx] = (byte) cur;
                 idx++;
             }
         }
         camFrames++;
         if (fresh) return;   // nothing to diff against on the very first sampled frame
-        float diffAvg = diffSum / (float) count;
+        float diffA = diffSumA / (float) Math.max(1, countA);
+        float diffB = diffSumB / (float) Math.max(1, countB);
+        float diffLeft = camSwapLR ? diffB : diffA, diffRight = camSwapLR ? diffA : diffB;
         // camSens is a 0..1 sensitivity fraction (right on the slider = higher = more sensitive);
         // map it to a per-pixel diff threshold - low enough to catch a fast, brief pass, high enough
         // that ordinary sensor noise (steady scene, nothing moving) never crosses it.
         float onThresh = 22f - camSens * 18f;
         long now = System.currentTimeMillis();
-        if (!camDark) {
-            if (camFrames > 3 && diffAvg > onThresh && now - camLastCountAt > CAM_COOLDOWN_MS) {
-                camDark = true; camLastCountAt = now; counts[camSel]++; refresh(); buzz(); updateCamInfo();
+
+        if (camFrames > 15) {   // settle in first - so just opening the camera never counts by itself
+            if (diffLeft > onThresh) { if (!leftArmed) { leftArmed = true; leftArmedAt = now; } }
+            else if (diffLeft < onThresh * 0.5f) leftArmed = false;
+            if (diffRight > onThresh) { if (!rightArmed) { rightArmed = true; rightArmedAt = now; } }
+            else if (diffRight < onThresh * 0.5f) rightArmed = false;
+            if (leftArmed && now - leftArmedAt > 500) leftArmed = false;     // one side alone, too long - not a full crossing
+            if (rightArmed && now - rightArmedAt > 500) rightArmed = false;
+
+            if (leftArmed && rightArmed) {
+                if (leftArmedAt <= rightArmedAt && now - camLastCountAt > CAM_COOLDOWN_MS) {
+                    camLastCountAt = now; counts[camSel]++; refresh(); camDark = true; buzz(); updateCamInfo();
+                }   // right armed before left = right-to-left pass - seen, but deliberately not counted
+                leftArmed = false; rightArmed = false;
             }
-        } else if (diffAvg < onThresh * 0.5f) {
-            camDark = false; updateCamInfo();   // settled back down - ready to count the next pass
         }
+        if (camDark && diffLeft < onThresh * 0.3f && diffRight < onThresh * 0.3f) { camDark = false; updateCamInfo(); }
     }
 
     /** Darkens the whole camera preview except a circular hole in the middle, so only that circle
