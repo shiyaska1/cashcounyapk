@@ -41,6 +41,7 @@ import android.os.Bundle;
 import android.os.Vibrator;
 import android.text.InputType;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
@@ -136,9 +137,10 @@ public class MainActivity extends Activity {
         LinearLayout bar2 = new LinearLayout(this);
         bar2.setPadding(dp(8), 0, dp(8), dp(8));
         bar2.setBackgroundColor(Color.WHITE);
-        Button closeDay = btn("Close Day", Color.parseColor("#b45309"), 16);
-        Button days = btn("Closed Days", Color.parseColor("#0f766e"), 16);
-        for (Button b : new Button[]{closeDay, days}) {
+        Button closeDay = btn("Close Day", Color.parseColor("#b45309"), 14);
+        Button days = btn("Closed Days", Color.parseColor("#0f766e"), 14);
+        Button manual = btn("Manual Count", Color.parseColor("#4338ca"), 14);
+        for (Button b : new Button[]{manual, closeDay, days}) {
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(44), 1f);
             lp.setMargins(dp(4), 0, dp(4), 0);
             bar2.addView(b, lp);
@@ -163,6 +165,7 @@ public class MainActivity extends Activity {
         closeDay.setOnClickListener(v -> closeDayDialog());
         days.setOnClickListener(v -> showDays());
         cam.setOnClickListener(v -> openCamera());
+        manual.setOnClickListener(v -> showCounter(true));
         save.setOnClickListener(v -> saveDialog());
         hist.setOnClickListener(v -> showHistory());
         reset.setOnClickListener(v -> new AlertDialog.Builder(this)
@@ -388,6 +391,8 @@ public class MainActivity extends Activity {
     static final long CAM_COOLDOWN_MS = 180;   // minimum gap between two counts, so one fast-passing note is not counted twice
     Button[] camBtns; boolean torch = true, camFront = false; Button torchBtn;
 
+    boolean camManual = false;                     // true = Manual Count screen (big tap area, no camera)
+
     void openCamera() {
         if (Build.VERSION.SDK_INT >= 23 && checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.CAMERA}, 7); return;
@@ -403,20 +408,24 @@ public class MainActivity extends Activity {
     void updateCamInfo() {
         if (camInfo == null) return;
         camInfo.setText("Counting " + DENOMS[camSel] + "   x " + counts[camSel] + "\nTotal " + money.format(total())
-                + (camDark ? "\n\u25CF DARK" : "\n\u25CB light"));
+                + (camManual ? "" : camDark ? "\n\u25CF DARK" : "\n\u25CB light"));
         if (camBtns != null) for (int i = 0; i < camBtns.length; i++)
             camBtns[i].setBackground(bg(Color.parseColor(i == camSel ? "#16a34a" : "#475569"), 10));
     }
 
-    void showCamera() {
+    void showCamera() { showCounter(false); }
+
+    /** Counting screen. manual = same screen, but one big tap button fills the camera area and every touch counts 1. */
+    void showCounter(final boolean manual) {
+        camManual = manual;
         camDark = false; camBase = -1; camFrames = 0;
         camDlg = new Dialog(this, android.R.style.Theme_Material_Light_NoActionBar_Fullscreen);
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setBackgroundColor(Color.BLACK);
 
-        final TextureView tv = new TextureView(this);
-        box.addView(tv, new LinearLayout.LayoutParams(-1, 0, 1f));
+        final TextureView tv = manual ? null : new TextureView(this);
+        box.addView(manual ? tapArea() : tv, new LinearLayout.LayoutParams(-1, 0, 1f));
 
         camInfo = new TextView(this);
         camInfo.setTextColor(Color.WHITE); camInfo.setTextSize(20); camInfo.setGravity(Gravity.CENTER);
@@ -424,7 +433,8 @@ public class MainActivity extends Activity {
         box.addView(camInfo, new LinearLayout.LayoutParams(-1, -2));
 
         TextView hint = new TextView(this);
-        hint.setText("Pick the note value, hold the phone so the notes pass in front of the camera. Each dark pass = 1.");
+        hint.setText(manual ? "Pick the note value, then touch anywhere on the big button. Each touch = 1."
+                : "Pick the note value, hold the phone so the notes pass in front of the camera. Each dark pass = 1.");
         hint.setTextColor(Color.parseColor("#cbd5e1")); hint.setTextSize(12); hint.setGravity(Gravity.CENTER);
         hint.setPadding(dp(12), 0, dp(12), dp(6));
         box.addView(hint, new LinearLayout.LayoutParams(-1, -2));
@@ -451,7 +461,7 @@ public class MainActivity extends Activity {
         sr.addView(sl);
         SeekBar sb = new SeekBar(this); sb.setMax(100); sb.setProgress(50);
         sr.addView(sb, new LinearLayout.LayoutParams(0, -2, 1f));
-        box.addView(sr, new LinearLayout.LayoutParams(-1, -2));
+        if (!manual) box.addView(sr, new LinearLayout.LayoutParams(-1, -2));
         sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             public void onProgressChanged(SeekBar b, int v, boolean u) { camSens = 0.75f - v * 0.005f; } // right = more sensitive
             public void onStartTrackingTouch(SeekBar b) { }
@@ -462,18 +472,19 @@ public class MainActivity extends Activity {
         ar.setPadding(dp(8), dp(4), dp(8), dp(10));
         Button minus = btn("-1", Color.parseColor("#64748b"), 18);
         Button done = btn("Done", Color.parseColor("#dc2626"), 18);
-        torchBtn = btn("Flash ON", Color.parseColor("#f59e0b"), 16);
+        torchBtn = manual ? null : btn("Flash ON", Color.parseColor("#f59e0b"), 16);
         LinearLayout.LayoutParams l1 = new LinearLayout.LayoutParams(0, dp(52), 1f); l1.setMargins(dp(4), 0, dp(4), 0);
         LinearLayout.LayoutParams l2 = new LinearLayout.LayoutParams(0, dp(52), 2f); l2.setMargins(dp(4), 0, dp(4), 0);
-        ar.addView(torchBtn, l1); ar.addView(minus, l1); ar.addView(done, l2);
+        if (!manual) ar.addView(torchBtn, l1);
+        ar.addView(minus, l1); ar.addView(done, l2);
         box.addView(ar, new LinearLayout.LayoutParams(-1, -2));
         minus.setOnClickListener(v -> { if (counts[camSel] > 0) { counts[camSel]--; refresh(); updateCamInfo(); beep(false); } });
         done.setOnClickListener(v -> camDlg.dismiss());
-        torchBtn.setOnClickListener(v -> { torch = !torch; applyTorch(); });
+        if (!manual) torchBtn.setOnClickListener(v -> { torch = !torch; applyTorch(); });
 
         camDlg.setContentView(box);
         camDlg.setOnDismissListener(d -> stopCamera());
-        tv.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
+        if (!manual) tv.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
             public void onSurfaceTextureAvailable(SurfaceTexture st, int w, int h) { camHeldSurface = st; startCamera(st); }
             public void onSurfaceTextureSizeChanged(SurfaceTexture st, int w, int h) { }
             public boolean onSurfaceTextureDestroyed(SurfaceTexture st) { camHeldSurface = null; stopCamera(); return true; }
@@ -483,6 +494,26 @@ public class MainActivity extends Activity {
         if (camDlg.getWindow() != null) camDlg.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         updateCamInfo();
     }
+
+    /** Big button for Manual Count: counts the moment a finger lands, also when another finger is still down. */
+    View tapArea() {
+        final Button b = btn("TAP\n+1", Color.parseColor("#16a34a"), 64);
+        b.setSoundEffectsEnabled(false);           // only our own beep, not the system click as well
+        b.setOnClickListener(v -> countTap());     // accessibility / keyboard; touches are handled below
+        b.setOnTouchListener((v, ev) -> {
+            int a = ev.getActionMasked();
+            if (a == MotionEvent.ACTION_DOWN || a == MotionEvent.ACTION_POINTER_DOWN) {
+                b.setBackground(bg(Color.parseColor("#15803d"), 10));
+                countTap();
+            } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
+                b.setBackground(bg(Color.parseColor("#16a34a"), 10));
+            }
+            return true;
+        });
+        return b;
+    }
+
+    void countTap() { counts[camSel]++; refresh(); updateCamInfo(); buzz(); }
 
     void startCamera(SurfaceTexture st) {
         try {
