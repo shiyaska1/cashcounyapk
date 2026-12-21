@@ -38,6 +38,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.media.AudioManager;
 import android.media.ToneGenerator;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.os.Vibrator;
 import android.text.InputType;
 import android.view.Gravity;
@@ -46,6 +47,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -233,11 +235,23 @@ public class MainActivity extends Activity {
         try {
             if (tone == null) tone = new ToneGenerator(AudioManager.STREAM_MUSIC, 95);
             tone.stopTone();
-            tone.startTone(ToneGenerator.TONE_PROP_BEEP2, 260);
+            tone.startTone(ToneGenerator.TONE_PROP_PROMPT, 180);   // one solid beep (TONE_PROP_BEEP2 is by definition a double beep)
+        } catch (Exception ignored) { }
+    }
+
+    ToneGenerator toneSoft;
+    /** Quiet, high double beep: "that touch was NOT counted" (too soon after the last one, or a second finger). */
+    void beepIgnored() {
+        try {
+            if (toneSoft == null) toneSoft = new ToneGenerator(AudioManager.STREAM_MUSIC, 55);
+            if (tone != null) tone.stopTone();
+            toneSoft.stopTone();
+            toneSoft.startTone(ToneGenerator.TONE_PROP_ACK, 300);
         } catch (Exception ignored) { }
     }
 
     @Override protected void onDestroy() {
+        if (toneSoft != null) { toneSoft.release(); toneSoft = null; }
         if (tone != null) { tone.release(); tone = null; }
         super.onDestroy();
     }
@@ -407,6 +421,7 @@ public class MainActivity extends Activity {
 
     void updateCamInfo() {
         if (camInfo == null) return;
+        if (camManual) updateTapTop();
         camInfo.setText("Counting " + DENOMS[camSel] + "   x " + counts[camSel] + "\nTotal " + money.format(total())
                 + (camManual ? "" : camDark ? "\n\u25CF DARK" : "\n\u25CB light"));
         if (camBtns != null) for (int i = 0; i < camBtns.length; i++)
@@ -433,7 +448,7 @@ public class MainActivity extends Activity {
         box.addView(camInfo, new LinearLayout.LayoutParams(-1, -2));
 
         TextView hint = new TextView(this);
-        hint.setText(manual ? "Pick the note value, then touch anywhere on the big button. Each touch = 1."
+        hint.setText(manual ? "Pick the note value, then touch anywhere on the big button. Each touch = 1. Double beep + red = not counted."
                 : "Pick the note value, hold the phone so the notes pass in front of the camera. Each dark pass = 1.");
         hint.setTextColor(Color.parseColor("#cbd5e1")); hint.setTextSize(12); hint.setGravity(Gravity.CENTER);
         hint.setPadding(dp(12), 0, dp(12), dp(6));
@@ -461,7 +476,7 @@ public class MainActivity extends Activity {
         sr.addView(sl);
         SeekBar sb = new SeekBar(this); sb.setMax(100); sb.setProgress(50);
         sr.addView(sb, new LinearLayout.LayoutParams(0, -2, 1f));
-        if (!manual) box.addView(sr, new LinearLayout.LayoutParams(-1, -2));
+        box.addView(manual ? delayRow() : sr, new LinearLayout.LayoutParams(-1, -2));
         sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             public void onProgressChanged(SeekBar b, int v, boolean u) { camSens = 0.75f - v * 0.005f; } // right = more sensitive
             public void onStartTrackingTouch(SeekBar b) { }
@@ -478,7 +493,7 @@ public class MainActivity extends Activity {
         if (!manual) ar.addView(torchBtn, l1);
         ar.addView(minus, l1); ar.addView(done, l2);
         box.addView(ar, new LinearLayout.LayoutParams(-1, -2));
-        minus.setOnClickListener(v -> { if (counts[camSel] > 0) { counts[camSel]--; refresh(); updateCamInfo(); beep(false); } });
+        minus.setOnClickListener(v -> { if (counts[camSel] > 0) { counts[camSel]--; if (manual && taps[camSel] > 0) taps[camSel]--; refresh(); updateCamInfo(); beep(false); } });
         done.setOnClickListener(v -> camDlg.dismiss());
         if (!manual) torchBtn.setOnClickListener(v -> { torch = !torch; applyTorch(); });
 
@@ -495,25 +510,104 @@ public class MainActivity extends Activity {
         updateCamInfo();
     }
 
-    /** Big button for Manual Count: counts the moment a finger lands, also when another finger is still down. */
+    // ---------- Manual Count tap area ----------
+    static final int TAP_MIN_MS = 100, TAP_MAX_MS = 1500, TAP_STEP_MS = 50;
+    static final int TAP_LIFT_MS = 50;            // a touch this soon after lifting is the same finger flickering
+    int tapDelay = 300;                           // minimum time between two counts, set with the Delay slider
+    long tapLastCount, tapLastUp;
+    final int[] taps = new int[DENOMS.length];    // taps per note value since this screen was opened
+    int tapsIgnored;
+    TextView tapTop, tapIgnoredView; FrameLayout tapBox;
+
+    TextView tapLabel(String t, int size, int gravity) {
+        TextView v = new TextView(this);
+        v.setText(t); v.setTextSize(size); v.setTextColor(Color.WHITE);
+        v.setTypeface(Typeface.DEFAULT_BOLD); v.setGravity(Gravity.CENTER);
+        tapBox.addView(v, new FrameLayout.LayoutParams(-1, -2, gravity));
+        return v;
+    }
+
+    /** Big button for Manual Count: one finger touch = 1; touches inside the delay, or by a second finger, are refused. */
     View tapArea() {
-        final Button b = btn("TAP\n+1", Color.parseColor("#16a34a"), 64);
-        b.setSoundEffectsEnabled(false);           // only our own beep, not the system click as well
-        b.setOnClickListener(v -> countTap());     // accessibility / keyboard; touches are handled below
-        b.setOnTouchListener((v, ev) -> {
+        tapDelay = sp.getInt("tapDelay", 300);
+        tapLastCount = 0; tapLastUp = 0; tapsIgnored = 0;
+        java.util.Arrays.fill(taps, 0);
+        tapBox = new FrameLayout(this);
+        final FrameLayout f = tapBox;
+        f.setBackground(bg(Color.parseColor("#16a34a"), 10));
+        f.setContentDescription("Tap to count one");
+        f.setSoundEffectsEnabled(false);           // only our own beeps, not the system click as well
+        tapTop = tapLabel("", 44, Gravity.TOP);
+        tapTop.setPadding(0, dp(10), 0, 0);
+        tapLabel("TAP  +1", 30, Gravity.CENTER).setTextColor(Color.parseColor("#bbf7d0"));
+        tapIgnoredView = tapLabel("", 15, Gravity.BOTTOM);
+        tapIgnoredView.setPadding(0, 0, 0, dp(8));
+        updateTapTop();
+        f.setOnClickListener(v -> countTap(SystemClock.uptimeMillis()));   // accessibility / keyboard; touches are handled below
+        f.setOnTouchListener((v, ev) -> {
             int a = ev.getActionMasked();
-            if (a == MotionEvent.ACTION_DOWN || a == MotionEvent.ACTION_POINTER_DOWN) {
-                b.setBackground(bg(Color.parseColor("#15803d"), 10));
-                countTap();
+            if (a == MotionEvent.ACTION_DOWN) {
+                countTap(ev.getEventTime());
+            } else if (a == MotionEvent.ACTION_POINTER_DOWN) {
+                ignoreTap();
             } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
-                b.setBackground(bg(Color.parseColor("#16a34a"), 10));
+                tapLastUp = ev.getEventTime();
+                f.setBackground(bg(Color.parseColor("#16a34a"), 10));
             }
             return true;
         });
-        return b;
+        return f;
     }
 
-    void countTap() { counts[camSel]++; refresh(); updateCamInfo(); buzz(); }
+    void updateTapTop() {
+        if (tapTop == null) return;
+        tapTop.setText("Taps: " + taps[camSel]);
+        tapIgnoredView.setText(tapsIgnored == 0 ? "" : "Double touches not counted: " + tapsIgnored);
+    }
+
+    void countTap(long now) {
+        if (now - tapLastCount < tapDelay || now - tapLastUp < TAP_LIFT_MS) { ignoreTap(); return; }
+        tapLastCount = now;
+        tapBox.setBackground(bg(Color.parseColor("#15803d"), 10));
+        counts[camSel]++; taps[camSel]++;
+        refresh(); updateCamInfo(); buzz();
+        floatNumber(String.valueOf(taps[camSel]));
+    }
+
+    void ignoreTap() {
+        tapsIgnored++;
+        tapBox.setBackground(bg(Color.parseColor("#b91c1c"), 10));   // red until the finger is lifted
+        updateTapTop(); beepIgnored();
+    }
+
+    /** The tap number rises from the middle of the button and fades out. */
+    void floatNumber(String t) {
+        final FrameLayout f = tapBox;
+        final TextView n = tapLabel(t, 90, Gravity.CENTER);
+        n.animate().translationY(-f.getHeight() * 0.35f).alpha(0f).setDuration(900)
+                .withEndAction(() -> f.removeView(n)).start();
+    }
+
+    void setTapDelayLabel(TextView l) { l.setText(String.format(Locale.US, "Delay %.2f s", tapDelay / 1000f)); }
+
+    /** Delay slider: left = short (fast counting), right = long (safer against double counts). Remembered. */
+    View delayRow() {
+        LinearLayout r = new LinearLayout(this);
+        r.setGravity(Gravity.CENTER_VERTICAL); r.setPadding(dp(12), dp(6), dp(12), dp(2));
+        final TextView l = new TextView(this);
+        l.setTextColor(Color.WHITE); setTapDelayLabel(l);
+        r.addView(l, new LinearLayout.LayoutParams(dp(90), -2));
+        SeekBar b = new SeekBar(this);
+        b.setMax((TAP_MAX_MS - TAP_MIN_MS) / TAP_STEP_MS);
+        b.setProgress((tapDelay - TAP_MIN_MS) / TAP_STEP_MS);
+        b.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            public void onProgressChanged(SeekBar s, int v, boolean u) { tapDelay = TAP_MIN_MS + v * TAP_STEP_MS; setTapDelayLabel(l); }
+            public void onStartTrackingTouch(SeekBar s) { }
+            public void onStopTrackingTouch(SeekBar s) { sp.edit().putInt("tapDelay", tapDelay).apply(); }
+        });
+        r.addView(b, new LinearLayout.LayoutParams(0, -2, 1f));
+        return r;
+    }
 
     void startCamera(SurfaceTexture st) {
         try {
